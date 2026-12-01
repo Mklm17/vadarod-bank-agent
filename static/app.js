@@ -11,7 +11,7 @@ const statementAccount = document.querySelector("#statement-account");
 const accountCurrency = document.querySelector("#account-currency");
 const accountsList = document.querySelector("#bank-accounts");
 const currencyRates = document.querySelector("#currency-rates");
-const openRates = document.querySelector("#open-rates");
+const rateButtons = [...document.querySelectorAll("#open-rates, [data-open-rates]")];
 const paymentFilter = document.querySelector("#payment-filter");
 const newPaymentButtons = [...document.querySelectorAll("[data-new-payment]")];
 const newDocument = document.querySelector("#new-document");
@@ -24,7 +24,9 @@ const manualInputs = [...manualFields.querySelectorAll("input")];
 const closeDocument = document.querySelector("#close-document");
 const bankError = document.querySelector("#bank-error");
 const retry = document.querySelector("#bank-retry");
-const accountDetails = document.querySelector("#account-details");
+const accountDetailButtons = [...document.querySelectorAll("#account-details, [data-account-details]")];
+const hideBalances = document.querySelector("#hide-account-balances");
+const assistantLauncher = document.querySelector("#assistant-launcher");
 const dialog = document.querySelector("#details");
 const detailsTitle = document.querySelector("#details-title");
 const detailsList = document.querySelector("#details-list");
@@ -34,12 +36,18 @@ const cancelPayment = document.querySelector("#cancel-payment");
 const closeDetails = document.querySelector("#close-details");
 const statusNames = { draft: "Черновик", awaiting: "На подписи", completed: "Проведён", cancelled: "Отменён" };
 let bankState;
+try {
+  hideBalances.checked = localStorage.getItem("vadarod-hide-balances") === "yes";
+} catch {
+  // The setting can still be changed for the current page.
+}
 
 function showView(focus = false) {
   const hash = location.hash.slice(1);
   if (hash === "content") return;
   const target = views.find((view) => view.id === hash) ?? views[0];
   for (const view of views) view.hidden = view !== target;
+  assistantLauncher.hidden = target.id === "assistant";
   for (const link of navigation) {
     if (link.dataset.view === target.id) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -263,12 +271,12 @@ function renderBank(state) {
   bankState = state;
   const { account, operations, payments } = state;
   document.querySelector("[data-owner]").textContent = account.owner;
-  document.querySelector("[data-balance] span").textContent = formatAmount(account.balance_minor);
+  renderMainBalance();
   document.querySelector("[data-balance] small").textContent = account.currency;
   document.querySelector("#account-ending").textContent = "•• " + account.reference.slice(-4);
-  accountDetails.disabled = false;
+  for (const button of accountDetailButtons) button.disabled = false;
   for (const button of newPaymentButtons) button.disabled = false;
-  openRates.disabled = false;
+  for (const button of rateButtons) button.disabled = false;
   const previous = statementAccount.value;
   statementAccount.replaceChildren(...state.accounts.map((entry) => {
     const option = element("option", "", entry.currency + " · " + entry.reference);
@@ -287,6 +295,24 @@ function renderBank(state) {
   bankError.hidden = true;
 }
 
+function renderMainBalance() {
+  document.querySelector("[data-balance] span").textContent = hideBalances.checked
+    ? "••••"
+    : formatAmount(bankState.account.balance_minor);
+}
+
+hideBalances.addEventListener("change", () => {
+  try {
+    localStorage.setItem("vadarod-hide-balances", hideBalances.checked ? "yes" : "no");
+  } catch {
+    // Keep the setting for the current page when storage is not available.
+  }
+  if (bankState) {
+    renderMainBalance();
+    renderAccounts();
+  }
+});
+
 function renderAccounts() {
   if (!bankState) return;
   const items = bankState.accounts.filter((account) =>
@@ -296,7 +322,8 @@ function renderAccounts() {
     const row = element("div", "account-row");
     const summary = element("div", "row-main");
     summary.append(element("strong", "", account.label), element("span", "", account.reference));
-    const amount = element("strong", "row-amount", formatAmount(account.balance_minor) + " " + account.currency);
+    const balance = hideBalances.checked ? "••••" : formatAmount(account.balance_minor);
+    const amount = element("strong", "row-amount", balance + " " + account.currency);
     const link = element("a", "text-link", "Выписка");
     link.href = "#operations";
     link.setAttribute("aria-label", "Выписка по счёту " + account.reference);
@@ -309,7 +336,7 @@ function renderAccounts() {
   }));
 }
 
-openRates.addEventListener("click", () => {
+function showRates() {
   document.querySelector("#rate-rows").replaceChildren(...bankState.currency_rates.map((rate) => {
     const row = element("tr");
     row.append(
@@ -320,7 +347,9 @@ openRates.addEventListener("click", () => {
     return row;
   }));
   currencyRates.showModal();
-});
+}
+
+for (const button of rateButtons) button.addEventListener("click", showRates);
 
 function filterPayments() {
   if (!bankState) return;
@@ -427,14 +456,67 @@ documentForm.addEventListener("submit", async (event) => {
   }
 });
 
-accountDetails.addEventListener("click", () => {
+function showAccountDetails() {
   const { account } = bankState;
   showDetails("Реквизиты счёта", [
     ["Владелец", account.owner],
     ["Демо-счёт", account.reference],
     ["Валюта", account.currency],
   ]);
+}
+for (const button of accountDetailButtons) button.addEventListener("click", showAccountDetails);
+
+const demoEmployees = [
+  { name: "Сотрудник DEMO-01", amount: 92000 },
+  { name: "Сотрудник DEMO-02", amount: 78000 },
+];
+const moduleDetails = {
+  "payroll-payments": ["Зарплата и прочие выплаты", [
+    ["Реестр", "Демо № 01"], ["Статус", "Черновик"],
+    ["Сотрудников", String(demoEmployees.length)],
+    ["Итого", formatAmount(demoEmployees.reduce((sum, employee) => sum + employee.amount, 0)) + " BYN"],
+  ]],
+  employees: ["Список сотрудников на выплату",
+    demoEmployees.map((employee) => [employee.name, formatAmount(employee.amount) + " BYN"])],
+  "tax-certificate": ["Об исполнении налоговых обязательств", [
+    ["Документ", "Образец DEMO-01"], ["Статус", "Демонстрационная справка"],
+  ]],
+  "fund-certificate": ["Об отсутствии обязательств перед Фондом", [
+    ["Документ", "Образец DEMO-02"], ["Статус", "Демонстрационная справка"],
+  ]],
+  "salary-project": ["Зарплатный проект", [
+    ["Сотрудники", "Демореестр"], ["Доступные данные", "Список сотрудников и суммы выплат"],
+  ]],
+  cards: ["Корпоративные карты", [
+    ["Карта", "Демокарта •• 4815"], ["Счёт", "DEMO-BYN-4815"], ["Валюта", "BYN"],
+  ]],
+  credit: ["Кредиты", [["Демокаталог", "Оборотное и инвестиционное финансирование"]]],
+  deposit: ["Депозиты", [["Демокаталог", "Срочный депозит для бизнеса"]]],
+};
+
+for (const button of document.querySelectorAll("[data-module]")) {
+  button.addEventListener("click", () => showDetails(...moduleDetails[button.dataset.module]));
+}
+
+document.querySelector("#counterparty-search").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const label = document.querySelector("#counterparty-result");
+  const query = new FormData(event.currentTarget).get("recipient").trim().toLocaleLowerCase("ru");
+  if (!query) {
+    label.textContent = "Введите наименование или УНП.";
+    return;
+  }
+  if (!bankState) {
+    label.textContent = "Справочник пока недоступен. Повторите загрузку данных.";
+    return;
+  }
+  const found = bankState.counterparties.filter((item) =>
+    item.name.toLocaleLowerCase("ru").includes(query) || item.unp.toLocaleLowerCase("ru") === query
+  );
+  label.textContent = found.length ? "Найдено: " + found.length : "В демосправочнике совпадений нет.";
+  if (found.length) showDetails("Контрагенты", found.map((item) => [item.name, item.unp + " · " + item.reference]));
 });
+
 loadBank();
 
 const form = document.querySelector("#chat-form");
