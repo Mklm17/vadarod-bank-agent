@@ -1,5 +1,10 @@
+import re
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -9,6 +14,7 @@ from bank_mock import (
     PaymentError,
     cancel_payment,
     confirm_payment,
+    counterparty_in_message,
     create_payment_draft,
     find_counterparty,
     get_bank_state,
@@ -16,15 +22,25 @@ from bank_mock import (
     submit_payment,
     verify_payment,
 )
-from llm import reply_to
+from llm import GENERIC_RECIPIENT, HISTORY_PATTERN, reply_to
+from openrouter_intent import phrase_answer
+
+@dataclass(frozen=True)
+class ChatContext:
+    steps: tuple[str, ...] = ()
+    lookup: str | None = None
+
 
 app = FastAPI(title="VADAROD Bank Agent")
+CHAT_CONTEXT: OrderedDict[UUID, ChatContext] = OrderedDict()
+CHAT_LOCK = Lock()
 
 
 class ChatRequest(BaseModel):
     message: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ]
+    conversation_id: UUID | None = None
 
 
 class ChatResponse(BaseModel):
@@ -32,6 +48,7 @@ class ChatResponse(BaseModel):
     steps: list[str]
     pending_payment: dict | None = None
     bank_state: dict
+    sources: list[str] = Field(default_factory=list)
 
 
 class ManualRecipient(BaseModel):
@@ -118,8 +135,59 @@ def cancel(payment_id: str) -> dict:
 
 @app.post("/api/chat")
 def chat(request: ChatRequest) -> ChatResponse:
-    reply, steps, pending = reply_to(request.message)
-    return ChatResponse(reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state())
+    message = request.message
+    conversation = request.conversation_id
+    with CHAT_LOCK:
+        context = CHAT_CONTEXT.get(conversation, ChatContext())
+    explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
+    if explanation:
+        steps = list(context.steps)
+        reply = "\n".join(f"• {step}" for step in steps) if steps else (
+            "В этом чате пока нет ответа с расчётом. Задайте вопрос о счёте, выписке или платеже."
+        )
+        pending = None
+    else:
+        resolved = message
+        history = HISTORY_PATTERN.fullmatch(message)
+        lookup = None
+        if history and (not history[2] or GENERIC_RECIPIENT.fullmatch(history[2].strip())):
+            lookup = history[1]
+        elif context.lookup and re.fullmatch(r"(?:это\s+)?(?:ооо\s+)?[\w«»\"-]+[.?!]?", message, re.IGNORECASE):
+            recipient = counterparty_in_message(message)
+            resolved = f"{context.lookup} последний платёж {recipient}" if recipient else message
+            lookup = None if recipient else context.lookup
+        else:
+            currency = re.fullmatch(r"(?:а\s+)?в\s+(евро|долларах|рублях|eur|usd|rub|byn)[?.!]*", message.casefold())
+            if currency and context.steps:
+                previous = " ".join(context.steps).casefold()
+                subject = "Курс" if "курс" in previous else "Выписка" if "операции" in previous else "Остаток"
+                code = "RUB" if currency[1] == "рублях" else currency[1]
+                resolved = f"{subject} в {code}"
+        if lookup and not history:
+            reply, steps, pending = "Не нашёл такого контрагента. Попробуйте точное название или УНП.", [], None
+        else:
+            reply, steps, pending = reply_to(resolved)
+        if conversation:
+            with CHAT_LOCK:
+                CHAT_CONTEXT[conversation] = ChatContext(tuple(steps) or context.steps, lookup)
+                CHAT_CONTEXT.move_to_end(conversation)
+                if len(CHAT_CONTEXT) > 256:
+                    CHAT_CONTEXT.popitem(last=False)
+
+    sources = []
+    evidence = " ".join(steps).casefold()
+    for route, keywords in (
+        ("overview", ("остаток", "счета")),
+        ("operations", ("выписк", "операци", "списани")),
+        ("payments", ("поручени", "черновик")),
+        ("services", ("контрагент", "справочник", "курсы")),
+    ):
+        if any(keyword in evidence for keyword in keywords):
+            sources.append(route)
+    if steps and pending is None:
+        topic = "объяснение прошлого ответа" if explanation else "сведения из демоаккаунта"
+        reply = phrase_answer(message, topic, reply)
+    return ChatResponse(reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(), sources=sources)
 
 
 app.mount(

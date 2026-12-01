@@ -1,7 +1,8 @@
 """Вымышленные данные для демонстрации бизнес-банка."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 
 from audit import record
@@ -27,6 +28,11 @@ DEMO_RATES = (
     {"currency": "USD", "units": 1, "buy": "2,8500", "sell": "2,9100"},
     {"currency": "EUR", "units": 1, "buy": "3,3100", "sell": "3,3900"},
     {"currency": "RUB", "units": 100, "buy": "3,5000", "sell": "3,6200"},
+)
+
+DEMO_RECURRING_DEBITS = (
+    (20, "Оплата поставщику", 173000),
+    (28, "Аренда мастерской", 95000),
 )
 
 OTHER_OPERATIONS = {
@@ -99,6 +105,19 @@ def get_bank_state() -> dict:
             "payments": [item.copy() for item in PAYMENTS],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
         }
+
+
+def get_monthly_forecast() -> tuple[dict, list[dict], str]:
+    today = date.fromisoformat(_bank_date())
+    end = today.replace(day=monthrange(today.year, today.month)[1])
+    scheduled = [
+        {"date": today.replace(day=day).isoformat(), "name": name, "amount_minor": amount}
+        for day, name, amount in DEMO_RECURRING_DEBITS
+        if today.day <= day <= end.day
+    ]
+    with LOCK:
+        record("account.forecast", result="found" if scheduled else "no_scheduled_data")
+        return ACCOUNT.copy(), scheduled, end.isoformat()
 
 
 def _find_payment(payment_id: str) -> dict:

@@ -525,6 +525,7 @@ const submit = form.querySelector("button");
 const messages = document.querySelector("#messages");
 const status = document.querySelector("#chat-status");
 const prompts = [...document.querySelectorAll(".prompt")];
+const conversationId = crypto.randomUUID();
 
 function addMessage(author, text, fromUser = false, steps = []) {
   const item = element("li", fromUser ? "message message-user" : "message");
@@ -557,6 +558,22 @@ function appendDraft(message, payment) {
   messages.scrollTop = messages.scrollHeight;
 }
 
+function appendSources(message, sources) {
+  const labels = new Map([
+    ["overview", "Счета"], ["operations", "Выписка"],
+    ["payments", "Расчёты"], ["services", "Сервисы"],
+  ]);
+  const links = element("div", "message-sources");
+  for (const route of sources) {
+    if (!labels.has(route)) continue;
+    const link = element("a", "text-link", labels.get(route));
+    link.href = "#" + route;
+    links.append(link);
+  }
+  if (links.childElementCount) message.append(links);
+  messages.scrollTop = messages.scrollHeight;
+}
+
 for (const prompt of prompts) {
   prompt.addEventListener("click", () => {
     input.value = prompt.textContent.trim();
@@ -585,19 +602,20 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
-      signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ message, conversation_id: conversationId }),
+      signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw new Error("Chat request failed");
     const result = await response.json();
     renderBank(result.bank_state);
     const reply = addMessage("Помощник", result.reply, false, result.steps);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
+    appendSources(reply, result.sources ?? []);
     status.textContent = "";
   } catch {
     pendingMessage.remove();
     input.value = message;
-    status.textContent = "Не удалось получить ответ. Отправьте сообщение ещё раз.";
+    status.textContent = "Не удалось получить данные банка. Повторите запрос или откройте выписку в меню.";
   } finally {
     input.readOnly = false;
     submit.disabled = false;

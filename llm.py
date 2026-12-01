@@ -3,6 +3,7 @@
 import re
 from datetime import date
 
+from assistant_data import forecast_reply, read_account_data
 from bank_mock import (
     PaymentError,
     counterparty_in_message,
@@ -23,7 +24,8 @@ PAYMENT_PATTERN = re.compile(
     + r"(?P<purpose>за\s+[^\n]+|назначение\s*:\s*[^\n]+)",
     re.IGNORECASE,
 )
-HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори) последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
+HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори)(?: мой)? последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
+GENERIC_RECIPIENT = re.compile(r"(?:поставщику|контрагенту|получателю)[.?!]?", re.IGNORECASE)
 NATURAL_DRAFT_PREFIX = re.compile(
     r"(?:пожалуйста,?\s+)?(?:(?:мне нужно|можешь|можете)\s+)?"
     r"(?:состав(?:ь|ить)|сформируй(?:те)?|сформировать|оформ(?:и|ить)|сдела(?:й|ть))\s+"
@@ -44,8 +46,8 @@ def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> t
 
 
 def _history_request(action: str, recipient: str | None) -> tuple[str, list[str], dict | None]:
-    if not recipient:
-        return "Какому контрагенту? Укажите название или УНП для поиска в выписке.", [], None
+    if not recipient or GENERIC_RECIPIENT.fullmatch(recipient.strip()):
+        return "Кому был платёж? Напишите название или УНП, и я проверю выписку.", [], None
     counterparty = find_counterparty(recipient)
     if counterparty is None:
         return "Контрагент не найден. Проверьте название или укажите УНП из справочника.", [], None
@@ -85,6 +87,16 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
 def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
+    if "где" in query:
+        if "выписк" in query:
+            return "Откройте «Выписка» и выберите нужный счёт и период.", ["Раздел банковской выписки."], None
+        if re.search(r"плат[её]ж|поручени|документ", query):
+            return "Откройте «Расчёты». Там можно найти поручение по статусу или создать новое.", ["Раздел платёжных поручений."], None
+        if "реквизит" in query:
+            return "На главной откройте «Реквизиты» рядом с расчётным счётом.", ["Главная, реквизиты и остаток счёта."], None
+    if re.search(r"до конца месяца|прогноз (?:остатка|баланса)|хватит.*предстоящ", query):
+        reply, steps = forecast_reply()
+        return reply, steps, None
     history = HISTORY_PATTERN.fullmatch(message)
     if history:
         return _history_request(*history.groups())
@@ -92,6 +104,10 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return _draft_from_message(message)
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
+    data = read_account_data(query)
+    if data:
+        reply, steps = data
+        return reply, steps, None
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
     asks_rent = "аренд" in query
     model_steps = []
@@ -99,6 +115,10 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         intent = classify_intent(message)
         if intent and intent != "unknown":
             model_steps.append("По обезличенным признакам модель определила тип запроса.")
+        data = read_account_data(query, intent)
+        if data:
+            reply, steps = data
+            return reply, model_steps + steps, None
         if intent == "find_payment":
             reply, steps, _ = _history_request("найди", counterparty_in_message(message))
             return reply, model_steps + steps, None
@@ -123,6 +143,6 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         replies.append(f"Расходы на аренду по демовыписке — {format_amount(total)}.")
         steps.append("Просмотрена демовыписка и просуммированы списания в категории «Аренда».")
     if not replies:
-        return ("Спросите про баланс, расходы на аренду или подготовьте платёж по примеру справа.",
-                [], None)
+        return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы. "
+                "Уточните, что именно хотите узнать.", [], None)
     return " ".join(replies), steps, None

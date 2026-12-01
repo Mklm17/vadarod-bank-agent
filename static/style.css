@@ -171,6 +171,8 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .messages { display: flex; flex-direction: column; gap: 12px; padding: 18px; margin: 0; overflow: auto; list-style: none; scrollbar-color: #82a094 transparent; }
 .message { align-self: flex-start; max-width: 91%; padding: 10px 13px; border-radius: 11px; background: var(--canvas); overflow-wrap: anywhere; font-size: .94rem; }
 .message strong { color: var(--brand-dark); font-size: .79rem; }
+.message > p { white-space: pre-line; }
+.message-sources { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; }
 .message-user { align-self: flex-end; background: var(--brand-light); }
 .message details { margin-top: 7px; padding-top: 6px; border-top: 1px solid #dce7df; color: var(--muted); font-size: .82rem; }
 .message summary { color: var(--brand-dark); cursor: pointer; }
