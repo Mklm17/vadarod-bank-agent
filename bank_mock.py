@@ -48,11 +48,35 @@ OPERATIONS = [
      "category": "Аренда", "amount_minor": -95000},
     {"date": "2026-11-27", "name": "ООО «Принтком»", "purpose": "Печать упаковки",
      "category": "Поставщики", "amount_minor": -32000},
+    {"date": "2026-11-26", "name": "ООО «Принтком»", "purpose": "Оплата упаковки по счёту № 39",
+     "category": "Поставщики", "amount_minor": -48000},
     {"date": "2026-11-25", "name": "ООО «Модуль»", "purpose": "Аванс по заказу № 26",
      "category": "Выручка", "amount_minor": 125000},
+    {"date": "2026-11-22", "name": "ООО «Принтком»", "purpose": "Оплата по счёту № 18 за бумагу",
+     "category": "Поставщики", "amount_minor": -45000},
     {"date": "2026-11-20", "name": "ООО «Принтком»", "purpose": "Доставка тиража",
      "category": "Поставщики", "amount_minor": -18000},
 ]
+
+# Категории расходов для чата. Определяются по назначению платежа, а не по контрагенту:
+# один поставщик может выставить и печать, и доставку, и счёт за материалы.
+EXPENSE_RULES = (
+    ("Доставка", ("доставк", "перевозк", "курьер", "логистик")),
+    ("Печать", ("печат", "типограф", "полиграф")),
+    ("Аренда", ("аренд", "помещен", "офис")),
+    ("Упаковка", ("упаковк",)),
+    ("Оплата по счетам", ("по счёт", "по счет", "счётам", "счетам", "инвойс")),
+)
+EXPENSE_CATEGORIES = tuple(name for name, _ in EXPENSE_RULES)
+
+
+def expense_kind(purpose: str) -> str | None:
+    """Категория расхода по назначению платежа; None для доходов и прочих списаний."""
+    text = purpose.casefold()
+    for name, prefixes in EXPENSE_RULES:
+        if any(prefix in text for prefix in prefixes):
+            return name
+    return None
 
 PAYMENTS = [
     {"id": "014", "date": "2026-12-01", "name": "ООО «Принтком»",
@@ -66,6 +90,8 @@ PAYMENTS = [
 ]
 
 LOCK = Lock()
+
+FAILURE = {"enabled": False}
 
 COUNTERPARTIES = {
     "принтком": {"name": "ООО «Принтком»", "reference": "DEMO-BYN-7340",
@@ -88,7 +114,31 @@ class PaymentError(Exception):
         self.status_code = status_code
 
 
+class BankUnavailable(PaymentError):
+    """Имитация технического сбоя банка для демонстрации обработки ошибки 500."""
+
+    def __init__(self, message: str = "Сервис демобанка временно недоступен."):
+        super().__init__(500, message)
+
+
+def failure_mode() -> bool:
+    return FAILURE["enabled"]
+
+
+def set_failure_mode(enabled: bool) -> bool:
+    FAILURE["enabled"] = enabled
+    record("demo.failure_mode", result="enabled" if enabled else "disabled")
+    return enabled
+
+
+def _guard() -> None:
+    if FAILURE["enabled"]:
+        record("bank.unavailable", result="error_500")
+        raise BankUnavailable()
+
+
 def get_bank_state() -> dict:
+    _guard()
     with LOCK:
         return {
             "account": ACCOUNT.copy(),
@@ -113,6 +163,7 @@ def _bank_date() -> str:
 
 
 def find_counterparty(name: str) -> dict | None:
+    _guard()
     key = name.casefold().strip().removeprefix("ооо ").strip(" «»\".?!")
     key = COUNTERPARTY_FORMS.get(key, key)
     for alias, counterparty in COUNTERPARTIES.items():
@@ -134,6 +185,7 @@ def counterparty_in_message(message: str) -> str | None:
 
 
 def find_latest_outgoing(counterparty: dict) -> dict | None:
+    _guard()
     with LOCK:
         operation = next(
             (item for item in OPERATIONS if item["name"] == counterparty["name"] and item["amount_minor"] < 0),
@@ -168,6 +220,7 @@ def _validate_payment(amount: int, purpose: str) -> None:
 
 def verify_payment(amount: int, purpose: str) -> None:
     _validate_payment(amount, purpose)
+    _guard()
     with LOCK:
         _check_funds(amount)
 
@@ -181,6 +234,7 @@ def create_payment_draft(
     counterparty: dict, amount: int, purpose: str, *, awaiting: bool = True
 ) -> tuple[dict, list[str]]:
     _validate_payment(amount, purpose)
+    _guard()
     with LOCK:
         steps = []
         if awaiting:
@@ -205,6 +259,7 @@ def create_payment_draft(
 
 
 def submit_payment(payment_id: str) -> dict:
+    _guard()
     with LOCK:
         payment = _find_payment(payment_id)
         if payment["status"] == "awaiting":
@@ -217,6 +272,7 @@ def submit_payment(payment_id: str) -> dict:
 
 
 def repeat_payment(payment_id: str) -> dict:
+    _guard()
     with LOCK:
         original = _find_payment(payment_id)
         if original["status"] != "completed":
@@ -228,6 +284,7 @@ def repeat_payment(payment_id: str) -> dict:
 
 
 def confirm_payment(payment_id: str) -> dict:
+    _guard()
     with LOCK:
         payment = _find_payment(payment_id)
         if payment["status"] == "completed":
@@ -251,6 +308,7 @@ def confirm_payment(payment_id: str) -> dict:
 
 
 def cancel_payment(payment_id: str) -> dict:
+    _guard()
     with LOCK:
         payment = _find_payment(payment_id)
         if payment["status"] == "completed":

@@ -257,6 +257,12 @@
               <label class="settings-control"><input type="checkbox" id="hide-account-balances"> Скрывать остатки на главной</label>
             </article>
             <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Демонстрация сбоя API</h2>
+              <p>Имитация технической ошибки 500 на стороне демобанка</p>
+              <label class="settings-control"><input type="checkbox" id="failure-mode"> Включить режим сбоя API</label>
+              <p class="details-status" id="failure-status" role="status"></p>
+            </article>
+            <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Профиль</h2><p>Реквизиты тестовой организации</p>
               <button type="button" class="module-link" data-account-details disabled>Открыть профиль</button>
             </article>
@@ -273,7 +279,7 @@
               <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
                 <li class="message">
                   <strong>Помощник</strong>
-                  <p>Здравствуйте! Спросите, сколько денег на счёте или сколько вы потратили на аренду.</p>
+                  <p>Здравствуйте! Спросите, сколько денег на счёте, сколько ушло на доставку, печать, аренду, упаковку или оплату по счетам, и покажу все операции выписки.</p>
                 </li>
               </ol>
               <form class="composer" id="chat-form">
@@ -288,8 +294,10 @@
             <aside class="panel chat-side">
               <h2>Примеры запросов</h2>
               <button class="prompt" type="button">Какой остаток на счёте?</button>
-              <button class="prompt" type="button">Сколько я потратил на аренду?</button>
-              <button class="prompt" type="button">Какой баланс и сколько ушло на аренду?</button>
+              <button class="prompt" type="button">Сколько ушло на доставку?</button>
+              <button class="prompt" type="button">Сколько потратил на печать и упаковку?</button>
+              <button class="prompt" type="button">Сколько оплачено по счетам?</button>
+              <button class="prompt" type="button">Покажи все операции в выписке</button>
               <button class="prompt" type="button">Подготовь платёж Принтком на 320,50 BYN за упаковку</button>
               <button class="prompt" type="button">Повтори последний платёж Кварталу</button>
               <a class="text-link" href="#operations">Открыть выписку <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
@@ -350,12 +358,37 @@
     <dialog id="details" aria-labelledby="details-title">
       <h2 id="details-title">Реквизиты счёта</h2>
       <dl class="details-list" id="details-list"></dl>
+      <div class="sms-panel" id="sms-panel" hidden>
+        <p class="sms-status" id="sms-status" role="status"></p>
+        <div class="sms-row">
+          <button type="button" class="button secondary" id="sms-enter" hidden>Ввести код из СМС</button>
+          <button type="button" class="button secondary" id="sms-send" disabled>Отправить код повторно</button>
+        </div>
+        <p class="sms-countdown" id="sms-countdown"></p>
+        <div class="sms-entry" id="sms-entry" hidden>
+          <label for="sms-input">Код из СМС
+            <input id="sms-input" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="0000" autocomplete="one-time-code">
+          </label>
+          <button type="button" class="button primary" id="sms-confirm" disabled>Провести платёж</button>
+        </div>
+      </div>
       <p class="details-status" id="details-status" role="status"></p>
       <form method="dialog" class="details-actions">
         <button type="button" class="button primary" id="payment-action" hidden></button>
         <button type="button" class="button secondary" id="cancel-payment" hidden>Отменить платёж</button>
         <button class="button secondary" id="close-details" autofocus>Закрыть</button>
       </form>
+    </dialog>
+
+    <dialog id="sms-notification" class="sms-notification" aria-labelledby="sms-notification-title">
+      <div class="sms-banner" id="sms-banner">
+        <div class="sms-banner-head">
+          <span class="sms-app-icon" aria-hidden="true">С</span>
+          <span class="sms-app-name" id="sms-notification-title">СБЕР Бизнес</span>
+          <span class="sms-banner-time" id="sms-phone-time">сейчас</span>
+        </div>
+        <p class="sms-banner-text">Код подтверждения платежа: <strong id="sms-notification-code">0000</strong>. Никому не сообщайте код.</p>
+      </div>
     </dialog>
   </body>
 </html>

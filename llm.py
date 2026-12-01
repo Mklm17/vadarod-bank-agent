@@ -4,9 +4,12 @@ import re
 from datetime import date
 
 from bank_mock import (
+    EXPENSE_CATEGORIES,
+    EXPENSE_RULES,
     PaymentError,
     counterparty_in_message,
     create_payment_draft,
+    expense_kind,
     find_counterparty,
     find_latest_outgoing,
     format_amount,
@@ -83,6 +86,73 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
     return _draft(counterparty, amount, purpose, steps)
 
 
+EXPENSE_WORDS = ("расход", "потрат", "трат", "ушло", "списал", "платил", "обошл", "затрат")
+STATEMENT_WORDS = (
+    "выписк", "все операции", "все транзакции", "операции по счёту", "операции по счету",
+    "движение по счёту", "движение по счету", "покажи операции", "список операций",
+)
+
+
+def _operations_word(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return "операция"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return "операции"
+    return "операций"
+
+
+def _expense_categories(message: str) -> list[str]:
+    query = message.casefold()
+    return [
+        name for name, prefixes in EXPENSE_RULES
+        if any(prefix in query for prefix in prefixes)
+    ]
+
+
+def _expense_rows(bank: dict, categories: list[str]) -> list[tuple[str, int, int]]:
+    rows = []
+    for name in categories:
+        items = [
+            item for item in bank["operations"]
+            if item["amount_minor"] < 0 and expense_kind(item["purpose"]) == name
+        ]
+        rows.append((name, sum(-item["amount_minor"] for item in items), len(items)))
+    return rows
+
+
+def _expense_reply(bank: dict, categories: list[str]) -> list[str]:
+    replies = []
+    for name, total, count in _expense_rows(bank, categories):
+        if count:
+            replies.append(
+                f"Расходы «{name}» по демовыписке — {format_amount(total)} "
+                f"({count} {_operations_word(count)})."
+            )
+        else:
+            replies.append(f"В демовыписке нет списаний в категории «{name}».")
+    return replies
+
+
+def _expense_breakdown(bank: dict) -> str:
+    rows = [row for row in _expense_rows(bank, list(EXPENSE_CATEGORIES)) if row[2]]
+    if not rows:
+        return "В демовыписке нет списаний по категориям расходов."
+    parts = [f"{name} — {format_amount(total)}" for name, total, _ in rows]
+    total = sum(row[1] for row in rows)
+    return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
+
+
+def _statement_reply(bank: dict) -> str:
+    lines = []
+    for item in bank["operations"]:
+        shown_date = date.fromisoformat(item["date"]).strftime("%d.%m.%Y")
+        sign = "+" if item["amount_minor"] > 0 else "−"
+        lines.append(
+            f"{shown_date} · {item['name']} · {item['purpose']} · {sign}{format_amount(item['amount_minor'])}"
+        )
+    return "Операции в демовыписке:\n" + "\n".join(lines)
+
+
 def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
     history = HISTORY_PATTERN.fullmatch(message)
@@ -93,9 +163,11 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
-    asks_rent = "аренд" in query
+    categories = _expense_categories(message)
+    asks_expenses = bool(categories) or any(word in query for word in EXPENSE_WORDS)
+    asks_statement = any(word in query for word in STATEMENT_WORDS)
     model_steps = []
-    if not asks_balance and not asks_rent:
+    if not (asks_balance or asks_expenses or asks_statement):
         intent = classify_intent(message)
         if intent and intent != "unknown":
             model_steps.append("По обезличенным признакам модель определила тип запроса.")
@@ -109,20 +181,40 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
                 return reply, model_steps + steps, draft
             return _draft_from_message(message)
         asks_balance = intent in ("balance", "balance_and_rent")
-        asks_rent = intent in ("rent_expenses", "balance_and_rent")
+        if intent in ("rent_expenses", "balance_and_rent"):
+            categories = ["Аренда"]
+            asks_expenses = True
+        if intent == "expenses":
+            asks_expenses = True
+        if intent == "statement":
+            asks_statement = True
 
     replies = []
     steps = model_steps
     bank = get_bank_state()
     if asks_balance:
         replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
-        steps.append("Получен доступный остаток расчётного счёта из демобанка.")
-    if asks_rent:
-        rent = [item for item in bank["operations"] if item["category"] == "Аренда"]
-        total = sum(-item["amount_minor"] for item in rent)
-        replies.append(f"Расходы на аренду по демовыписке — {format_amount(total)}.")
-        steps.append("Просмотрена демовыписка и просуммированы списания в категории «Аренда».")
+        steps.append("Получен доступный остаток расчётного счёта из демобанка (GET /api/bank).")
+    if asks_expenses:
+        if categories:
+            replies.extend(_expense_reply(bank, categories))
+            steps.append(
+                "Просмотрена демовыписка (GET /api/bank) и просуммированы списания "
+                "по назначению платежа."
+            )
+        else:
+            replies.append(_expense_breakdown(bank))
+            steps.append(
+                "Просмотрена демовыписка (GET /api/bank) и просуммированы все списания "
+                "по категориям расходов."
+            )
+    if asks_statement:
+        replies.append(_statement_reply(bank))
+        steps.append(
+            "Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."
+        )
     if not replies:
-        return ("Спросите про баланс, расходы на аренду или подготовьте платёж по примеру справа.",
+        return ("Спросите про баланс, расходы на доставку, печать, аренду, упаковку или оплату по счетам, "
+                "попросите показать все операции выписки либо подготовьте платёж по примеру справа.",
                 [], None)
-    return " ".join(replies), steps, None
+    return "\n".join(replies), steps, None

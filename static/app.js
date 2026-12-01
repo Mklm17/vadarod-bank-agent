@@ -35,6 +35,41 @@ const paymentAction = document.querySelector("#payment-action");
 const cancelPayment = document.querySelector("#cancel-payment");
 const closeDetails = document.querySelector("#close-details");
 const statusNames = { draft: "Черновик", awaiting: "На подписи", completed: "Проведён", cancelled: "Отменён" };
+const smsPanel = document.querySelector("#sms-panel");
+const smsInput = document.querySelector("#sms-input");
+const smsSend = document.querySelector("#sms-send");
+const smsConfirm = document.querySelector("#sms-confirm");
+const smsStatus = document.querySelector("#sms-status");
+const smsCountdown = document.querySelector("#sms-countdown");
+const smsEnter = document.querySelector("#sms-enter");
+const smsEntry = document.querySelector("#sms-entry");
+const failureMode = document.querySelector("#failure-mode");
+const failureStatus = document.querySelector("#failure-status");
+const smsNotification = document.querySelector("#sms-notification");
+const smsNotificationCode = document.querySelector("#sms-notification-code");
+const smsBanner = document.querySelector("#sms-banner");
+const smsPhoneTime = document.querySelector("#sms-phone-time");
+
+function demoSession() {
+  try {
+    let value = localStorage.getItem("vadarod-demo-session");
+    if (!value || !/^[A-Za-z0-9-]{8,64}$/.test(value)) {
+      value = crypto.randomUUID();
+      localStorage.setItem("vadarod-demo-session", value);
+    }
+    return value;
+  } catch {
+    return "anonymous";
+  }
+}
+
+const sessionId = demoSession();
+
+function apiFetch(url, options = {}) {
+  const headers = new Headers(options.headers ?? {});
+  headers.set("X-Demo-Session", sessionId);
+  return fetch(url, { ...options, headers });
+}
 let bankState;
 try {
   hideBalances.checked = localStorage.getItem("vadarod-hide-balances") === "yes";
@@ -204,13 +239,196 @@ function showPayment(payment, notice = "") {
   ]);
   const awaiting = payment.status === "awaiting";
   const draft = payment.status === "draft";
-  detailsStatus.textContent = notice || (awaiting ? "Операция изменит только демобаланс." : "");
+  const completed = payment.status === "completed";
+  detailsStatus.textContent = notice || (awaiting ? "Списание произойдёт только после ввода кода из СМС." : "");
+  resetSms();
+  smsPanel.hidden = true;
+  paymentAction.disabled = false;
   paymentAction.hidden = payment.status === "cancelled";
-  paymentAction.textContent = draft ? "На подпись" : awaiting ? "Подтвердить демоплатёж" : "Повторить платёж";
-  paymentAction.onclick = () => updatePayment(payment.id, draft ? "submit" : awaiting ? "confirm" : "repeat");
+  if (awaiting) startSms(payment.id);
+  paymentAction.textContent = draft ? "На подпись" : awaiting ? "Подтвердить" : "Повторить платёж";
+  paymentAction.onclick = () => {
+    if (draft) return updatePayment(payment.id, "submit");
+    if (awaiting) return sendSms();
+    return updatePayment(payment.id, "repeat");
+  };
   cancelPayment.hidden = !awaiting && !draft;
   cancelPayment.onclick = () => updatePayment(payment.id, "cancel");
+  paymentAction.classList.toggle("primary", !completed);
+  paymentAction.classList.toggle("secondary", completed);
+  closeDetails.classList.toggle("primary", completed);
+  closeDetails.classList.toggle("secondary", !completed);
+  paymentAction.style.order = completed ? "2" : "1";
+  cancelPayment.style.order = "2";
+  closeDetails.style.order = completed ? "1" : "3";
 }
+
+let smsTimer = null;
+let smsState = { paymentId: null, expiresAt: 0, resendAt: 0, popupTimer: null };
+const smsInbox = {};
+
+function resetSms() {
+  if (smsTimer) clearInterval(smsTimer);
+  if (smsState.popupTimer) clearTimeout(smsState.popupTimer);
+  smsTimer = null;
+  smsState = { paymentId: null, expiresAt: 0, resendAt: 0, popupTimer: null, receivedCode: "" };
+  if (smsNotification.open) smsNotification.close();
+  smsEnter.hidden = true;
+  smsEntry.hidden = true;
+  smsInput.value = "";
+  smsStatus.textContent = "";
+  smsCountdown.textContent = "";
+  smsSend.disabled = true;
+  smsSend.textContent = "Отправить код повторно";
+  smsConfirm.disabled = true;
+}
+
+function startSms(paymentId) {
+  smsState.paymentId = paymentId;
+  smsTimer = setInterval(tickSms, 1000);
+  const message = smsInbox[paymentId];
+  if (!message || Date.now() >= message.expiresAt) return;
+  smsState.expiresAt = message.expiresAt;
+  smsState.resendAt = message.resendAt;
+  paymentAction.hidden = true;
+  smsPanel.hidden = false;
+  smsStatus.textContent = "Код отправлен.";
+  tickSms();
+  const wait = message.arrivesAt - Date.now();
+  if (wait > 0) {
+    smsState.popupTimer = setTimeout(() => showSmsNotification(message.code), wait);
+  } else {
+    smsState.receivedCode = message.code;
+    smsEnter.hidden = false;
+  }
+}
+
+function tickSms() {
+  const now = Date.now();
+  const resendLeft = Math.max(0, Math.ceil((smsState.resendAt - now) / 1000));
+  smsSend.disabled = resendLeft > 0;
+  smsSend.textContent = resendLeft > 0 ? "Повторно через " + resendLeft + " с" : "Отправить код повторно";
+  if (!smsState.expiresAt) return;
+  const expireLeft = Math.max(0, Math.ceil((smsState.expiresAt - now) / 1000));
+  if (expireLeft === 0) {
+    smsCountdown.textContent = "Срок действия кода истёк";
+    smsConfirm.disabled = true;
+    return;
+  }
+  const minutes = Math.floor(expireLeft / 60);
+  const seconds = String(expireLeft % 60).padStart(2, "0");
+  smsCountdown.textContent = "Код действует " + minutes + ":" + seconds;
+  smsConfirm.disabled = !/^\d{4}$/.test(smsInput.value.trim());
+}
+
+async function sendSms() {
+  if (!smsState.paymentId) return;
+  smsSend.disabled = true;
+  paymentAction.disabled = true;
+  smsStatus.textContent = "Отправляем код...";
+  try {
+    const response = await apiFetch("/api/payments/" + encodeURIComponent(smsState.paymentId) + "/sms", {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      smsPanel.hidden = false;
+      smsStatus.textContent = typeof result.detail === "string" ? result.detail : "Не удалось отправить код.";
+      paymentAction.disabled = false;
+      return;
+    }
+    const now = Date.now();
+    paymentAction.hidden = true;
+    paymentAction.disabled = false;
+    smsState.receivedCode = "";
+    smsEnter.hidden = true;
+    smsInput.value = "";
+    smsEntry.hidden = true;
+    smsState.expiresAt = now + result.expires_in * 1000;
+    smsState.resendAt = now + result.resend_after * 1000;
+    smsPanel.hidden = false;
+    smsStatus.textContent = "Код отправлен.";
+    tickSms();
+    const delay = 3000 + Math.random() * 4000;
+    smsInbox[smsState.paymentId] = {
+      code: result.code,
+      arrivesAt: now + delay,
+      expiresAt: smsState.expiresAt,
+      resendAt: smsState.resendAt,
+    };
+    if (smsState.popupTimer) clearTimeout(smsState.popupTimer);
+    smsState.popupTimer = setTimeout(() => showSmsNotification(result.code), delay);
+  } catch {
+    smsPanel.hidden = false;
+    smsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
+    paymentAction.disabled = false;
+  }
+}
+
+async function confirmWithCode() {
+  const code = smsInput.value.trim();
+  if (!/^\d{4}$/.test(code)) {
+    smsStatus.textContent = "Введите четыре цифры из СМС.";
+    smsInput.focus();
+    return;
+  }
+  smsConfirm.disabled = true;
+  smsStatus.textContent = "Проверяем код...";
+  try {
+    const response = await apiFetch("/api/payments/" + encodeURIComponent(smsState.paymentId) + "/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      smsStatus.textContent = typeof result.detail === "string" ? result.detail : "Не удалось подтвердить платёж.";
+      smsConfirm.disabled = false;
+      return;
+    }
+    delete smsInbox[smsState.paymentId];
+    await loadBank();
+    showPayment(result, "Демоплатёж проведён по коду из СМС.");
+  } catch {
+    smsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
+    smsConfirm.disabled = false;
+  }
+}
+
+function showSmsNotification(code) {
+  smsState.receivedCode = code;
+  smsEnter.hidden = false;
+  smsNotificationCode.textContent = code;
+  smsPhoneTime.textContent = "сейчас";
+  if (!smsNotification.open) smsNotification.showModal();
+  if (smsState.popupTimer) clearTimeout(smsState.popupTimer);
+  smsState.popupTimer = setTimeout(() => smsNotification.close(), 20000);
+}
+
+smsBanner.addEventListener("click", () => smsNotification.close());
+smsEnter.addEventListener("click", () => {
+  if (!smsState.receivedCode) return;
+  if (smsNotification.open) smsNotification.close();
+  smsEntry.hidden = false;
+  smsInput.value = smsState.receivedCode;
+  smsInput.dispatchEvent(new Event("input"));
+  smsConfirm.focus();
+});
+smsSend.addEventListener("click", sendSms);
+smsConfirm.addEventListener("click", confirmWithCode);
+smsInput.addEventListener("input", () => {
+  smsInput.value = smsInput.value.replace(/\D/g, "").slice(0, 4);
+  smsConfirm.disabled = !/^\d{4}$/.test(smsInput.value) || !smsState.expiresAt || Date.now() >= smsState.expiresAt;
+});
+smsInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (!smsConfirm.disabled) confirmWithCode();
+  }
+});
+dialog.addEventListener("close", resetSms);
 
 dialog.addEventListener("cancel", (event) => {
   if (closeDetails.disabled) event.preventDefault();
@@ -223,7 +441,7 @@ async function updatePayment(id, action) {
   detailsStatus.textContent = "Обновляем поручение…";
 
   try {
-    const response = await fetch("/api/payments/" + encodeURIComponent(id) + "/" + action, {
+    const response = await apiFetch("/api/payments/" + encodeURIComponent(id) + "/" + action, {
       method: "POST",
       signal: AbortSignal.timeout(10000),
     });
@@ -236,8 +454,7 @@ async function updatePayment(id, action) {
     await loadBank();
     const notices = {
       repeat: "Черновик готов. Проверьте сумму и реквизиты перед подтверждением.",
-      submit: "Поручение на подписи. Для проведения подтвердите демоплатёж.",
-      confirm: "Демоплатёж проведён.",
+      submit: "Поручение на подписи. Для проведения введите код из СМС.",
       cancel: "Демоплатёж отменён.",
     };
     showPayment(payment, notices[action]);
@@ -254,7 +471,7 @@ async function updatePayment(id, action) {
 async function loadBank() {
   retry.disabled = true;
   try {
-    const response = await fetch("/api/bank", { signal: AbortSignal.timeout(10000) });
+    const response = await apiFetch("/api/bank", { signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error("Bank request failed");
     renderBank(await response.json());
   } catch {
@@ -312,6 +529,45 @@ hideBalances.addEventListener("change", () => {
     renderAccounts();
   }
 });
+
+async function loadFailureMode() {
+  try {
+    const response = await apiFetch("/api/demo/failure", { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error("Failure mode request failed");
+    const result = await response.json();
+    failureMode.checked = result.enabled;
+    failureStatus.textContent = result.enabled
+      ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
+      : "";
+  } catch {
+    failureStatus.textContent = "Не удалось получить состояние режима сбоя.";
+  }
+}
+
+failureMode.addEventListener("change", async () => {
+  failureMode.disabled = true;
+  try {
+    const response = await apiFetch("/api/demo/failure", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: failureMode.checked }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error("Failure mode request failed");
+    const result = await response.json();
+    failureStatus.textContent = result.enabled
+      ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
+      : "Режим сбоя выключен.";
+    await loadBank();
+  } catch {
+    failureMode.checked = !failureMode.checked;
+    failureStatus.textContent = "Не удалось переключить режим сбоя.";
+  } finally {
+    failureMode.disabled = false;
+  }
+});
+
+loadFailureMode();
 
 function renderAccounts() {
   if (!bankState) return;
@@ -582,22 +838,29 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "Ждём ответ…";
 
   try {
-    const response = await fetch("/api/chat", {
+    const response = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error("Chat request failed");
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(typeof detail.detail === "string" ? detail.detail : "Сервис ответил ошибкой " + response.status + ".");
+    }
     const result = await response.json();
     renderBank(result.bank_state);
     const reply = addMessage("Помощник", result.reply, false, result.steps);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
     status.textContent = "";
-  } catch {
+  } catch (error) {
     pendingMessage.remove();
     input.value = message;
-    status.textContent = "Не удалось получить ответ. Отправьте сообщение ещё раз.";
+    status.textContent = (error?.name === "TimeoutError"
+      ? "Банк не ответил вовремя."
+      : error instanceof Error && error.message !== "Failed to fetch"
+        ? error.message
+        : "Не удалось получить ответ.") + " Отправьте сообщение ещё раз.";
   } finally {
     input.readOnly = false;
     submit.disabled = false;
