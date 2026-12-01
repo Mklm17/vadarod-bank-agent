@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="ru" data-type="software">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="page-type" content="software">
+    <meta name="site-kind" content="software">
+    <title>СберБизнес Беларусь — демо VADAROD</title>
+    <meta name="theme-color" content="#f2f6f6">
+    <link rel="icon" href="/sber-business.png" type="image/png">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="icon-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="icon-operations" viewBox="0 0 24 24"><path d="M3 7h17m-4-4 4 4-4 4m5 6H4m4-4-4 4 4 4"/></symbol>
+      <symbol id="icon-document" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10zm0 0v7h7M8 14h8m-8 3h5"/></symbol>
+      <symbol id="icon-spark" viewBox="0 0 24 24"><path d="M12 2c1 6 4 9 10 10-6 1-9 4-10 10-1-6-4-9-10-10 6-1 9-4 10-10Z"/></symbol>
+      <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+      <symbol id="icon-in" viewBox="0 0 24 24"><path d="M6 6l12 12M8 18h10V8"/></symbol>
+      <symbol id="icon-out" viewBox="0 0 24 24"><path d="M6 18 18 6M8 6h10v10"/></symbol>
+      <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+      <symbol id="icon-wallet" viewBox="0 0 24 24"><rect x="3" y="5" width="17" height="15" rx="2"/><path d="M3 9h17m-3 3h4v5h-4a2.5 2.5 0 0 1 0-5Z"/></symbol>
+      <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-9 4h3v4"/></symbol>
+      <symbol id="icon-case" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3M3 13h7m4 0h7m-11-1h4v3h-4z"/></symbol>
+      <symbol id="icon-services" viewBox="0 0 24 24"><path d="m2 10 5-5 5 2 5-2 5 5m-8 0-4 3c-1 1-3 0-3-1l4-4m-9 6 8 6c1 1 2 1 3 0l9-7m-8 5-4-3m7 1-4-3"/></symbol>
+      <symbol id="icon-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M7 12h.1m4.9 0h.1m4.9 0h.1" stroke-width="2.75"/></symbol>
+      <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M10 3h4l.5 2.4 2 .8 2.1-1.3 2.8 2.8-1.3 2.1.8 2 2.1.5v4l-2.1.5-.8 2 1 1.7-2 2-2-1.1-2 .8-.4 1.8h-4l-.5-2.2-2-.8-2.1 1.3-2.8-2.8 1.3-2.1-.8-2L2 15v-4l2.4-.5.8-2L3.9 6.4l2.8-2.8 2.1 1.3 1.2-.5z" transform="translate(.5 -.5) scale(.93)"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="icon-people" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3m2-6h4m-4 4h4"/></symbol>
+      <symbol id="icon-card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-6 6h3"/></symbol>
+    </svg>
+
+    <a class="skip-link" href="#content">Перейти к содержимому</a>
+    <header class="topbar">
+      <a class="brand" href="#overview" aria-label="СберБизнес Беларусь, главная">
+        <img class="brand-mark" src="/sber-business.png" width="32" height="32" alt="">
+        <span><strong>СБЕР</strong> Бизнес</span>
+      </a>
+      <div class="profile">
+        <span class="profile-tag">Деморежим</span>
+        <span class="profile-avatar" aria-hidden="true">АЛ</span>
+        <span class="profile-owner" data-owner>ИП Алексей Ланской</span>
+      </div>
+    </header>
+    <aside class="sidebar">
+      <nav class="navigation" aria-label="Разделы банка">
+        <a href="#overview" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Деньги и события</a>
+        <a href="#payments" data-view="payments"><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Расчёты</a>
+        <a href="#operations" data-view="operations"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Выписка</a>
+        <a href="#payroll" data-view="payroll"><svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg>Зарплата</a>
+        <a href="#products" data-view="products"><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>Продукты и услуги</a>
+        <a href="#services" data-view="services"><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg>Сервисы</a>
+        <a href="#other" data-view="other"><svg class="icon" aria-hidden="true"><use href="#icon-more"/></svg>Прочее</a>
+        <a href="#settings" data-view="settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Настройки</a>
+      </nav>
+    </aside>
+
+    <div class="shell">
+      <main class="content" id="content" tabindex="-1">
+        <div class="bank-error" id="bank-error" role="status" hidden>
+          <span>Не удалось загрузить данные демобанка.</span>
+          <button type="button" class="button secondary" id="bank-retry">Повторить</button>
+        </div>
+
+        <section id="overview" class="view" aria-labelledby="overview-title">
+          <header class="page-heading">
+            <div class="page-heading-row">
+              <div><h1 id="overview-title" tabindex="-1">Деньги и события</h1><p>Счёт и последние операции вашего бизнеса</p></div>
+              <button type="button" class="button primary" data-new-payment disabled>Создать документ</button>
+            </div>
+          </header>
+          <div class="overview-grid">
+            <div class="account-card">
+              <div class="account-art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <h2>Расчётный счёт</h2>
+              <p class="account-balance" data-balance><span>—</span> <small>BYN</small></p>
+              <p class="account-reference">Доступно · <span id="account-ending">—</span></p>
+              <div class="account-actions">
+                <button type="button" class="button account-link" id="account-details" disabled>Реквизиты</button>
+                <a class="button account-link" href="#operations">Выписка <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+              </div>
+            </div>
+            <div class="overview-side">
+              <article class="assistant-card">
+                <svg class="icon assistant-icon" aria-hidden="true"><use href="#icon-spark"/></svg>
+                <h2>ИИ-помощник</h2>
+                <p>Узнайте остаток по счёту или спросите о расходах на аренду.</p>
+                <a class="text-link" href="#assistant">Открыть чат <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+              </article>
+              <a class="payment-link" href="#payments">
+                <span class="payment-icon"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg></span>
+                <span><strong>Платежи</strong><small id="payment-note">Платёжные поручения</small></span>
+                <svg class="icon payment-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg>
+              </a>
+            </div>
+          </div>
+          <div class="panel ledger account-overview">
+            <header class="panel-heading">
+              <h2>Счета</h2>
+              <div class="details-actions">
+                <label class="sr-only" for="account-currency">Валюта счета</label>
+                <select id="account-currency">
+                  <option value="all">Все валюты</option>
+                  <option value="BYN">BYN</option>
+                  <option value="RUB">RUB</option>
+                  <option value="EUR">EUR</option>
+                </select>
+                <button type="button" class="button secondary" id="open-rates" disabled>Курсы валют</button>
+              </div>
+            </header>
+            <div class="ledger-list" id="bank-accounts"><p class="empty-state">Загружаем счета…</p></div>
+          </div>
+          <section class="panel ledger" aria-labelledby="recent-title">
+            <header class="panel-heading">
+              <h2 id="recent-title">Последние операции</h2>
+              <a class="text-link" href="#operations">Все операции <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+            </header>
+            <div class="ledger-list" id="recent-operations" aria-live="polite">
+              <p class="empty-state">Загружаем операции…</p>
+            </div>
+          </section>
+        </section>
+
+        <section id="operations" class="view" aria-labelledby="operations-title" hidden>
+          <header class="page-heading">
+            <h1 id="operations-title" tabindex="-1">Счета и выписки</h1>
+            <p>Выписка по расчётному счёту</p>
+          </header>
+          <div class="panel ledger">
+            <div class="filters">
+              <label>Счёт <select id="statement-account"></select></label>
+              <label class="search-field">
+                <span>Поиск по выписке</span>
+                <span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="operation-search" type="search" placeholder="Контрагент, категория или назначение" autocomplete="off"></span>
+              </label>
+              <label>Тип операции
+                <select id="operation-direction">
+                  <option value="all">Все операции</option>
+                  <option value="incoming">Поступления</option>
+                  <option value="outgoing">Списания</option>
+                </select>
+              </label>
+            </div>
+            <div class="filters">
+              <label>С даты <input id="operation-from" type="date"></label>
+              <label>По дату <input id="operation-to" type="date"></label>
+              <button type="button" class="button secondary" id="export-statement" disabled>Скачать CSV</button>
+            </div>
+            <div class="ledger-list" id="all-operations" aria-live="polite">
+              <p class="empty-state">Загружаем операции…</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="payments" class="view" aria-labelledby="payments-title" hidden>
+          <header class="page-heading page-heading-row">
+            <div><h1 id="payments-title" tabindex="-1">Расчёты</h1><p>Платёжные поручения и их статусы</p></div>
+            <button type="button" class="button primary" data-new-payment disabled>Создать документ</button>
+          </header>
+          <div class="panel">
+            <div class="filters">
+              <label>Статус
+                <select id="payment-filter">
+                  <option value="all">Все документы</option>
+                  <option value="draft">Черновики</option>
+                  <option value="awaiting">На подписи</option>
+                  <option value="completed">Проведённые</option>
+                  <option value="cancelled">Отменённые</option>
+                </select>
+              </label>
+            </div>
+            <div class="payment-list" id="payment-list">
+              <p class="empty-state">Загружаем платежи…</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="payroll" class="view" aria-labelledby="payroll-title" hidden>
+          <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="payroll-title" tabindex="-1">Зарплата</h1></div></header>
+          <div class="module-stack">
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Зарплата и прочие выплаты</h2>
+              <p>Комплексный документ для перечисления выплат сотрудникам</p>
+              <button type="button" class="module-link" data-module="payroll-payments">Перейти к выплатам</button>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Список сотрудников на выплату</h2>
+              <p>Направление списка сотрудников без платёжного поручения</p>
+              <button type="button" class="module-link" data-module="employees">Перейти к спискам</button>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Справки</h2>
+              <p>Направление справок об исполнении или отсутствии обязательств</p>
+              <div class="module-actions">
+                <button type="button" class="module-link" data-module="tax-certificate">Об исполнении налоговых обязательств</button>
+                <button type="button" class="module-link" data-module="fund-certificate">Об отсутствии обязательств перед Фондом</button>
+              </div>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Зарплатный проект</h2>
+              <p>Подключение зарплатного проекта</p>
+              <button type="button" class="module-link" data-module="salary-project">Подробнее о подключении</button>
+            </article>
+          </div>
+        </section>
+
+        <section id="products" class="view" aria-labelledby="products-title" hidden>
+          <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="products-title" tabindex="-1">Продукты и услуги</h1></div></header>
+          <div class="module-stack">
+            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Корпоративные карты</h2><p>Карты бизнеса и связанные счета</p><button type="button" class="module-link" data-module="cards">Посмотреть демокарту</button></article>
+            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>Кредиты</h2><p>Финансирование оборотных средств и развития бизнеса</p><button type="button" class="module-link" data-module="credit">Посмотреть варианты</button></article>
+            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Депозиты</h2><p>Размещение свободных средств бизнеса</p><button type="button" class="module-link" data-module="deposit">Посмотреть варианты</button></article>
+          </div>
+        </section>
+
+        <section id="services" class="view" aria-labelledby="services-title" hidden>
+          <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="services-title" tabindex="-1">Сервисы</h1></div></header>
+          <div class="module-stack">
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg>Проверка контрагента</h2>
+              <p>Поиск по наименованию или УНП в справочнике демобанка</p>
+              <form class="module-form" id="counterparty-search"><label>Наименование или УНП <input name="recipient" maxlength="80" required></label><button class="button primary" type="submit">Найти</button></form>
+              <p role="status" id="counterparty-result"></p>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Курсы валют</h2><p>Покупка и продажа валюты в демобанке</p>
+              <button type="button" class="module-link" data-open-rates disabled>Посмотреть курсы</button>
+            </article>
+          </div>
+        </section>
+
+        <section id="other" class="view" aria-labelledby="other-title" hidden>
+          <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="other-title" tabindex="-1">Прочее</h1></div></header>
+          <div class="module-stack">
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Реквизиты организации</h2><p>Владелец и реквизиты основного расчётного счёта</p>
+              <button type="button" class="module-link" data-account-details disabled>Показать реквизиты</button>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Платёжные документы</h2><p>Черновики, документы на подписи и проведённые поручения</p>
+              <a class="module-link" href="#payments">Перейти к документам</a>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg>Помощник</h2><p>Вопросы по операциям и подготовка поручений в чате</p>
+              <a class="module-link" href="#assistant">Открыть помощника</a>
+            </article>
+          </div>
+        </section>
+
+        <section id="settings" class="view" aria-labelledby="settings-title" hidden>
+          <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="settings-title" tabindex="-1">Настройки</h1></div></header>
+          <div class="module-stack">
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Отображение кабинета</h2>
+              <p>Настройки сохраняются в этом браузере</p>
+              <label class="settings-control"><input type="checkbox" id="hide-account-balances"> Скрывать остатки на главной</label>
+            </article>
+            <article class="module-card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Профиль</h2><p>Реквизиты тестовой организации</p>
+              <button type="button" class="module-link" data-account-details disabled>Открыть профиль</button>
+            </article>
+          </div>
+        </section>
+
+        <section id="assistant" class="view" aria-labelledby="chat-heading" hidden>
+          <header class="page-heading">
+            <h1 id="chat-heading" tabindex="-1">Помощник</h1>
+            <p>Ответы по счету и операциям демобанка</p>
+          </header>
+          <div class="assistant-grid">
+            <div class="panel chat">
+              <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
+                <li class="message">
+                  <strong>Помощник</strong>
+                  <p>Здравствуйте! Спросите, сколько денег на счёте или сколько вы потратили на аренду.</p>
+                </li>
+              </ol>
+              <form class="composer" id="chat-form">
+                <label for="message">Сообщение</label>
+                <div class="composer-row">
+                  <input id="message" name="message" maxlength="1000" required autocomplete="off">
+                  <button type="submit" class="button primary">Отправить</button>
+                </div>
+                <p id="chat-status" role="status"></p>
+              </form>
+            </div>
+            <aside class="panel chat-side">
+              <h2>Примеры запросов</h2>
+              <button class="prompt" type="button">Какой остаток на счёте?</button>
+              <button class="prompt" type="button">Сколько я потратил на аренду?</button>
+              <button class="prompt" type="button">Какой баланс и сколько ушло на аренду?</button>
+              <button class="prompt" type="button">Подготовь платёж Принтком на 320,50 BYN за упаковку</button>
+              <button class="prompt" type="button">Повтори последний платёж Кварталу</button>
+              <a class="text-link" href="#operations">Открыть выписку <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+            </aside>
+          </div>
+        </section>
+      </main>
+    </div>
+    <a class="assistant-launcher" id="assistant-launcher" href="#assistant" aria-label="Открыть помощника"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg></a>
+
+    <dialog id="currency-rates" aria-labelledby="rates-title">
+      <h2 id="rates-title">Курсы валют</h2>
+      <p class="details-status">Демонстрационные курсы в BYN</p>
+      <table class="rate-table">
+        <thead><tr><th scope="col">Валюта</th><th scope="col">Покупка</th><th scope="col">Продажа</th></tr></thead>
+        <tbody id="rate-rows"></tbody>
+      </table>
+      <form method="dialog"><button class="button secondary">Закрыть</button></form>
+    </dialog>
+
+    <dialog class="new-document" id="new-document" aria-labelledby="document-title">
+      <header class="page-heading-row">
+        <h2 id="document-title">Платёжное поручение (BYN) внутри РБ</h2>
+        <form method="dialog"><button class="button secondary" id="close-document">Закрыть</button></form>
+      </header>
+      <form class="document-form" id="document-form">
+        <fieldset>
+          <legend>Получатель</legend>
+          <label>Способ заполнения
+            <select id="recipient-mode">
+              <option value="directory">Из справочника</option>
+              <option value="manual">Ввести вручную</option>
+            </select>
+          </label>
+          <label id="directory-fields">Контрагент <select id="document-recipient" name="recipient" required></select></label>
+          <div class="recipient-grid" id="manual-fields" hidden>
+            <label>Наименование <input name="name" maxlength="80" autocomplete="off"></label>
+            <label>УНП <input name="unp" pattern="DEMO-UNP-[0-9]{3,9}" placeholder="DEMO-UNP-004" autocomplete="off"></label>
+            <label>Счёт получателя <input name="reference" pattern="DEMO-BYN-[0-9]{4,12}" placeholder="DEMO-BYN-4444" autocomplete="off"></label>
+            <label>БИК <input name="bic" pattern="DEMO-[A-Z0-9]{3,12}" placeholder="DEMO-BIC" autocomplete="off"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Плательщик</legend>
+          <p id="document-account"></p>
+          <label>Сумма, BYN <input id="document-amount" name="amount" inputmode="decimal" maxlength="12" required placeholder="0,00" autocomplete="off"></label>
+          <label>Назначение платежа <textarea name="purpose" maxlength="140" rows="3" required></textarea></label>
+        </fieldset>
+        <p class="details-status" id="document-status" role="status"></p>
+        <div class="details-actions">
+          <button type="submit" class="button secondary" value="draft">Сохранить как черновик</button>
+          <button type="submit" class="button secondary" value="check">Проверить</button>
+          <button type="submit" class="button primary" value="awaiting">На подпись</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="details" aria-labelledby="details-title">
+      <h2 id="details-title">Реквизиты счёта</h2>
+      <dl class="details-list" id="details-list"></dl>
+      <p class="details-status" id="details-status" role="status"></p>
+      <form method="dialog" class="details-actions">
+        <button type="button" class="button primary" id="payment-action" hidden></button>
+        <button type="button" class="button secondary" id="cancel-payment" hidden>Отменить платёж</button>
+        <button class="button secondary" id="close-details" autofocus>Закрыть</button>
+      </form>
+    </dialog>
+  </body>
+</html>
