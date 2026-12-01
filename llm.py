@@ -89,10 +89,6 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
 
 EXPENSE_WORDS = ("расход", "потрат", "трат", "ушло", "списал", "платил", "обошл", "затрат")
-STATEMENT_WORDS = (
-    "выписк", "все операции", "все транзакции", "операции по счёту", "операции по счету",
-    "движение по счёту", "движение по счету", "покажи операции", "список операций",
-)
 
 
 def _operations_word(count: int) -> str:
@@ -144,17 +140,6 @@ def _expense_breakdown(bank: dict) -> str:
     return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
-def _statement_reply(bank: dict) -> str:
-    lines = []
-    for item in bank["operations"]:
-        shown_date = date.fromisoformat(item["date"]).strftime("%d.%m.%Y")
-        sign = "+" if item["amount_minor"] > 0 else "−"
-        lines.append(
-            f"{shown_date} · {item['name']} · {item['purpose']} · {sign}{format_amount(item['amount_minor'])}"
-        )
-    return "Операции в демовыписке:\n" + "\n".join(lines)
-
-
 def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
     if "где" in query:
@@ -174,15 +159,8 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return _draft_from_message(message)
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
-    if any(word in query for word in STATEMENT_WORDS) and not re.search(
-        r"(?<!\w)(?:byn|eur|rub|usd)(?!\w)|евро|доллар|рубл", query
-    ):
-        bank = get_bank_state()
-        return (
-            _statement_reply(bank),
-            ["Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."],
-            None,
-        )
+    if re.fullmatch(r"(?:(?:покажи|посмотри|найди)(?: мне)?\s+)?(?:мои\s+)?платежи[.?!]?", query):
+        return "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?", [], None
     data = read_account_data(query)
     if data:
         reply, steps = data
@@ -190,9 +168,8 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
     categories = _expense_categories(message)
     asks_expenses = bool(categories) or any(word in query for word in EXPENSE_WORDS)
-    asks_statement = any(word in query for word in STATEMENT_WORDS)
     model_steps = []
-    if not (asks_balance or asks_expenses or asks_statement):
+    if not (asks_balance or asks_expenses):
         intent = classify_intent(message)
         if intent and intent != "unknown":
             model_steps.append("По обезличенным признакам модель определила тип запроса.")
@@ -215,8 +192,6 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
             asks_expenses = True
         if intent == "expenses":
             asks_expenses = True
-        if intent == "statement":
-            asks_statement = True
 
     replies = []
     steps = model_steps
@@ -237,11 +212,6 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
                 "Просмотрена демовыписка (GET /api/bank) и просуммированы все списания "
                 "по категориям расходов."
             )
-    if asks_statement:
-        replies.append(_statement_reply(bank))
-        steps.append(
-            "Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."
-        )
     if not replies:
         return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы, "
                 "посчитать расходы на доставку, печать, аренду, упаковку и оплату по счетам. "

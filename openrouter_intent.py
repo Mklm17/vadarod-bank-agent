@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from contextvars import ContextVar
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -13,6 +14,7 @@ load_dotenv()
 
 MODEL = "qwen/qwen3-30b-a3b-instruct-2507"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+MODEL_STATUS: ContextVar[str] = ContextVar("model_status", default="not_configured")
 INTENTS = (
     "balance", "rent_expenses", "balance_and_rent", "expenses", "statement",
     "find_payment", "prepare_payment", "accounts", "operations", "payment_status",
@@ -149,6 +151,15 @@ def _complete(
         with urlopen(request, timeout=5) as response:
             completion = json.load(response)
         result = json.loads(completion["choices"][0]["message"]["content"])
-        return result if isinstance(result, dict) else None
+        if isinstance(result, dict):
+            MODEL_STATUS.set("responded")
+            return result
     except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-        return None
+        pass
+    if MODEL_STATUS.get() != "responded":
+        MODEL_STATUS.set("unavailable")
+    return None
+
+
+def begin_model_request() -> None:
+    MODEL_STATUS.set("local" if os.environ.get("OPENROUTER_API_KEY", "").strip() else "not_configured")

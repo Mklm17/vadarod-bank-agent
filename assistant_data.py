@@ -1,9 +1,13 @@
 """Подбор фактов для помощника из локального снимка демобанка."""
 
 import re
+from calendar import monthrange
 from collections import Counter
+from datetime import date, datetime, timedelta, timezone
 
-from bank_mock import counterparty_in_message, format_amount, get_bank_state, get_monthly_forecast
+from bank_mock import (
+    EXPENSE_RULES, counterparty_in_message, expense_kind, format_amount, get_bank_state, get_monthly_forecast,
+)
 
 
 STATUS_NAMES = {
@@ -16,6 +20,41 @@ CURRENCIES = {
     "RUB": r"(?<!\w)rub(?!\w)|российск",
     "USD": r"(?<!\w)usd(?!\w)|доллар",
 }
+MONTHS = (
+    "январ", "феврал", "март", "апрел", "ма[йяе]", "июн",
+    "июл", "август", "сентябр", "октябр", "ноябр", "декабр",
+)
+PERIOD_MISSING = re.compile(r"за (?:заданн\w* |выбранн\w* |определ[её]нн\w* )?период[?.!]*$")
+
+
+def statement_period(query: str, today: date | None = None) -> tuple[date, date] | None:
+    today = today or datetime.now(timezone(timedelta(hours=3))).date()
+    dates = re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", query)
+    if dates:
+        if len(dates) > 2:
+            raise ValueError("Укажите одну дату или начало и конец периода.")
+        try:
+            first, last = date.fromisoformat(dates[0]), date.fromisoformat(dates[-1])
+        except ValueError as error:
+            raise ValueError("Такая дата отсутствует в календаре. Укажите её в формате ГГГГ-ММ-ДД.") from error
+        if first > last:
+            raise ValueError("Дата начала позже даты окончания. Уточните период.")
+        return first, last
+    if "прошлый месяц" in query or "прошлого месяца" in query:
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    if "этот месяц" in query or "текущий месяц" in query:
+        return today.replace(day=1), today
+    month = next(
+        (index for index, stem in enumerate(MONTHS, 1)
+         if re.search(r"(?:\b(?:за|в)\s+|^)" + stem + r"[а-яё]*\b", query)),
+        None,
+    )
+    if month:
+        found_year = re.search(r"(?<!\d)(20\d{2})(?!\d)", query)
+        year = int(found_year.group()) if found_year else today.year - int(month > today.month)
+        return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+    return None
 
 
 def _currency(query: str) -> str | None:
@@ -66,13 +105,19 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
     asks_requisites = "реквизит" in query
     asks_rates = bool(re.search(r"курс|котировк", query))
     asks_payments = bool(re.search(r"на подписи|черновик|отмен[её]н|провед[её]н|статус.*(?:плат|поруч|документ)|плат[её]ж.*№", query))
-    asks_operations = bool(re.search(r"выписк|операци|транзакц|последние (?:списани|поступлен)", query))
+    asks_operations = bool(re.search(r"выписк|операци|транзакц|движение по сч[её]ту|последние (?:списани|поступлен)", query))
     asks_directory = "контрагент" in query
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
     currency = _currency(query)
+    outgoing = bool(re.search(r"списан|потрат|расход|заплатил|затрат", query))
+    incoming = bool(re.search(r"поступлен|поступил|зачислен", query))
+    aggregate = "сколько" in query and (outgoing or incoming)
+    alias = counterparty_in_message(query)
+    if aggregate and (alias or currency or " за " in query or incoming):
+        asks_operations = True
     if intent == "accounts":
         asks_accounts = True
-    if intent == "operations":
+    if intent in ("operations", "statement"):
         asks_operations = True
     if intent == "payment_status":
         asks_payments = True
@@ -123,30 +168,51 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
             facts.append(f"Показано 8 из {len(payments)} поручений. Полный список в разделе «Расчёты».")
         steps.append("Проверены статусы платёжных поручений.")
     if asks_operations:
-        alias = counterparty_in_message(query)
+        if PERIOD_MISSING.search(query):
+            return "За какой период нужна выписка? Например, «за ноябрь» или «с 2026-11-25 по 2026-11-30».", []
+        try:
+            period = statement_period(query)
+        except ValueError as error:
+            return str(error), []
         if not alias and re.search(r"(?:контрагент[ауе]?|поставщик[ауе]?)\s+[а-яё]", query):
             return "Не удалось определить нужного контрагента. Уточните название или УНП.", [
                 "Для поиска по контрагенту нужно однозначное совпадение в справочнике."
             ]
         matching = next((item["name"] for item in bank["counterparties"] if alias and alias in item["name"].casefold()), None)
+        categories = {
+            name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)
+        }
         rows = []
         for account in accounts:
             operations = bank["other_operations"].get(account["reference"], bank["operations"])
             rows.extend(
                 (item, account["currency"]) for item in operations
                 if (not matching or item["name"] == matching)
-                and ("аренд" not in query or item["category"] == "Аренда")
-                and ("списан" not in query or item["amount_minor"] < 0)
-                and ("поступлен" not in query or item["amount_minor"] > 0)
+                and (not period or period[0].isoformat() <= item["date"] <= period[1].isoformat())
+                and (not categories or expense_kind(item["purpose"]) in categories)
+                and (not outgoing or incoming or item["amount_minor"] < 0)
+                and (not incoming or outgoing or item["amount_minor"] > 0)
             )
         rows.sort(key=lambda pair: pair[0]["date"], reverse=True)
+        if period:
+            steps.append(f"Взяты записи за период с {period[0]} по {period[1]} включительно.")
+        if matching:
+            steps.append("Операции отфильтрованы по контрагенту из справочника.")
+        if aggregate and rows:
+            totals = Counter()
+            for item, code in rows:
+                direction = "Списания" if item["amount_minor"] < 0 else "Поступления"
+                totals[direction, code] += abs(item["amount_minor"])
+            facts.append("\n".join(f"{direction}: {_money(total, code)}." for (direction, code), total in totals.items()))
+            steps.append("Суммы рассчитаны отдельно по валютам и направлениям.")
+        limit = 20 if "все" in query or "выписк" in query else 5
         facts.append("\n".join(
             f"• {item['date']} · {item['name']} · {item['purpose']} · "
             f"{'−' if item['amount_minor'] < 0 else '+'}{_money(abs(item['amount_minor']), code)}"
-            for item, code in rows[:5]
-        ) or "В доступной выписке таких операций нет.")
-        if len(rows) > 5:
-            facts.append("Показано 5 последних операций. Полная история доступна в разделе «Выписка».")
+            for item, code in rows[:limit]
+        ) or "В выписке нет операций по этим условиям. Изменить период или проверить другого контрагента?")
+        if len(rows) > limit:
+            facts.append(f"Показано {limit} из {len(rows)} операций. Полная история доступна в разделе «Выписка».")
         steps.append("Получены операции по доступным счетам и отсортированы от новых к старым.")
     alias = counterparty_in_message(query) if asks_directory or asks_requisites else None
     if (asks_directory and not asks_operations) or (asks_requisites and alias):

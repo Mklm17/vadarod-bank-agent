@@ -7,12 +7,14 @@ from threading import Lock
 from typing import Annotated
 from uuid import UUID
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from audit import REQUEST, SESSION
+from assistant_data import MONTHS, PERIOD_MISSING, statement_period
 from bank_mock import (
     BankUnavailable,
     PaymentError,
@@ -29,7 +31,7 @@ from bank_mock import (
     verify_payment,
 )
 from llm import GENERIC_RECIPIENT, HISTORY_PATTERN, reply_to
-from openrouter_intent import phrase_answer
+from openrouter_intent import MODEL_STATUS, begin_model_request, phrase_answer
 from sms import check_code, consume, request_code
 
 
@@ -37,13 +39,17 @@ from sms import check_code, consume, request_code
 class ChatContext:
     steps: tuple[str, ...] = ()
     lookup: str | None = None
+    statement: str | None = None
+    payment_choice: bool = False
 
 
+load_dotenv(Path(__file__).with_name(".env"), override=False)
 app = FastAPI(title="VADAROD Bank Agent")
 CHAT_CONTEXT: OrderedDict[UUID, ChatContext] = OrderedDict()
 CHAT_LOCK = Lock()
 
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+MONTH_FOLLOWUP = re.compile(r"^(?:" + "|".join(MONTHS) + ")")
 
 
 @app.middleware("http")
@@ -79,6 +85,7 @@ class ChatResponse(BaseModel):
     pending_payment: dict | None = None
     bank_state: dict
     sources: list[str] = Field(default_factory=list)
+    openrouter_status: str
 
 
 class ManualRecipient(BaseModel):
@@ -173,6 +180,7 @@ def cancel(payment_id: str) -> dict:
 
 @app.post("/api/chat")
 def chat(request: ChatRequest) -> ChatResponse:
+    begin_model_request()
     message = request.message
     conversation = request.conversation_id
     with CHAT_LOCK:
@@ -188,12 +196,26 @@ def chat(request: ChatRequest) -> ChatResponse:
         resolved = message
         history = HISTORY_PATTERN.fullmatch(message)
         lookup = None
+        statement = None
+        payment_choice = False
         if history and (not history[2] or GENERIC_RECIPIENT.fullmatch(history[2].strip())):
             lookup = history[1]
         elif context.lookup and re.fullmatch(r"(?:это\s+)?(?:ооо\s+)?[\w«»\"-]+[.?!]?", message, re.IGNORECASE):
             recipient = counterparty_in_message(message)
             resolved = f"{context.lookup} последний платёж {recipient}" if recipient else message
             lookup = None if recipient else context.lookup
+        elif context.statement and (MONTH_FOLLOWUP.match(message.casefold()) or re.match(r"^(?:за|с|в)\s|^20\d{2}-", message.casefold())):
+            try:
+                has_period = statement_period(message.casefold()) is not None
+            except ValueError:
+                has_period = True  # Повторный разбор покажет, что исправить в дате.
+            resolved = f"{context.statement} {message}"
+            if MONTH_FOLLOWUP.match(message.casefold()):
+                resolved = f"{context.statement} за {message}"
+            if not has_period:
+                resolved = f"{context.statement} за период"
+        elif context.payment_choice and re.fullmatch(r"статус\w*|поручени\w*|документ\w*|выписк\w*|операци\w*|провед[её]нн\w*", message.casefold().rstrip(".?!")):
+            resolved = "Статусы платёжных поручений" if re.search(r"статус|поруч|документ", message.casefold()) else "Последние операции в выписке"
         else:
             currency = re.fullmatch(r"(?:а\s+)?в\s+(евро|долларах|рублях|eur|usd|rub|byn)[?.!]*", message.casefold())
             if currency and context.steps:
@@ -205,9 +227,14 @@ def chat(request: ChatRequest) -> ChatResponse:
             reply, steps, pending = "Не нашёл такого контрагента. Попробуйте точное название или УНП.", [], None
         else:
             reply, steps, pending = reply_to(resolved)
+        if PERIOD_MISSING.search(resolved.casefold()) and "За какой период" in reply:
+            statement = PERIOD_MISSING.sub("", resolved.casefold()).strip()
+        elif context.statement and resolved.startswith(context.statement) and not steps:
+            statement = context.statement
+        payment_choice = reply.startswith("Что посмотреть: проведённые операции")
         if conversation:
             with CHAT_LOCK:
-                CHAT_CONTEXT[conversation] = ChatContext(tuple(steps) or context.steps, lookup)
+                CHAT_CONTEXT[conversation] = ChatContext(tuple(steps) or context.steps, lookup, statement, payment_choice)
                 CHAT_CONTEXT.move_to_end(conversation)
                 if len(CHAT_CONTEXT) > 256:
                     CHAT_CONTEXT.popitem(last=False)
@@ -225,7 +252,10 @@ def chat(request: ChatRequest) -> ChatResponse:
     if steps and pending is None:
         topic = "объяснение прошлого ответа" if explanation else "сведения из демоаккаунта"
         reply = phrase_answer(message, topic, reply)
-    return ChatResponse(reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(), sources=sources)
+    return ChatResponse(
+        reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(),
+        sources=sources, openrouter_status=MODEL_STATUS.get(),
+    )
 
 
 app.mount(
