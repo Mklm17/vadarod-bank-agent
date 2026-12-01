@@ -4,6 +4,7 @@ import re
 from datetime import date
 
 from assistant_data import forecast_reply, read_account_data
+from knowledge_base import answer as knowledge_answer, where as knowledge_where
 from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
@@ -164,6 +165,11 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
             return "Откройте «Расчёты». Там можно найти поручение по статусу или создать новое.", ["Раздел платёжных поручений."], None
         if "реквизит" in query:
             return "На главной откройте «Реквизиты» рядом с расчётным счётом.", ["Главная, реквизиты и остаток счёта."], None
+        place = knowledge_where(query)
+        if place:
+            title, _ = place
+            return (f"Раздел «{title}» — в боковом меню слева.",
+                    [f"База знаний: раздел «{title}»."], None)
     if re.search(r"до конца месяца|прогноз (?:остатка|баланса)|хватит.*предстоящ", query):
         reply, steps = forecast_reply()
         return reply, steps, None
@@ -174,6 +180,10 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return _draft_from_message(message)
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
+    knowledge = knowledge_answer(query)
+    if knowledge:
+        reply, knowledge_steps = knowledge
+        return reply, knowledge_steps, None
     if any(word in query for word in STATEMENT_WORDS) and not re.search(
         r"(?<!\w)(?:byn|eur|rub|usd)(?!\w)|евро|доллар|рубл", query
     ):
@@ -243,7 +253,5 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
             "Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."
         )
     if not replies:
-        return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы, "
-                "посчитать расходы на доставку, печать, аренду, упаковку и оплату по счетам. "
-                "Уточните, что именно хотите узнать.", [], None)
+        return ("Не понял запрос. Уточните, что нужно: остаток, выписка или платёж.", [], None)
     return "\n".join(replies), steps, None

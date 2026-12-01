@@ -279,7 +279,7 @@
               <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
                 <li class="message">
                   <strong>Помощник</strong>
-                  <p>Здравствуйте! Спросите, сколько денег на счёте, сколько ушло на доставку, печать, аренду, упаковку или оплату по счетам, и покажу все операции выписки.</p>
+                  <p>Здравствуйте! Спросите про остаток, выписку или платёж — отвечу по данным демобанка.</p>
                 </li>
               </ol>
               <form class="composer" id="chat-form">
@@ -294,15 +294,20 @@
             <aside class="panel chat-side">
               <h2>Примеры запросов</h2>
               <button class="prompt" type="button">Какой остаток на счёте?</button>
-              <button class="prompt" type="button">Сколько ушло на доставку?</button>
-              <button class="prompt" type="button">Сколько потратил на печать и упаковку?</button>
-              <button class="prompt" type="button">Сколько оплачено по счетам?</button>
               <button class="prompt" type="button">Покажи все операции в выписке</button>
-              <button class="prompt" type="button">Подготовь платёж Принтком на 320,50 BYN за упаковку</button>
-              <button class="prompt" type="button">Повтори последний платёж Кварталу</button>
-              <button class="prompt" type="button">Найди мой последний платёж поставщику</button>
               <button class="prompt" type="button">Хватит ли мне денег до конца месяца?</button>
-              <button class="prompt" type="button">Какие счета у меня есть?</button>
+              <button class="prompt" type="button">Повтори последний платёж Кварталу</button>
+              <details class="prompt-more">
+                <summary>Ещё примеры</summary>
+                <div class="prompt-list">
+                  <button class="prompt" type="button">Сколько ушло на доставку?</button>
+                  <button class="prompt" type="button">Сколько потратил на печать и упаковку?</button>
+                  <button class="prompt" type="button">Сколько оплачено по счетам?</button>
+                  <button class="prompt" type="button">Подготовь платёж Принтком на 320,50 BYN за упаковку</button>
+                  <button class="prompt" type="button">Найди мой последний платёж поставщику</button>
+                  <button class="prompt" type="button">Какие счета у меня есть?</button>
+                </div>
+              </details>
               <a class="text-link" href="#operations">Открыть выписку <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
             </aside>
           </div>

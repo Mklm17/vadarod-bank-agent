@@ -185,6 +185,11 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .chat-side h2, .chat-side .text-link { margin-block: 3px; }
 .prompt { padding: 8px 10px; border: 1px solid #cde9d6; border-radius: 8px; background: var(--brand-light); color: var(--brand-dark); text-align: left; font-size: .86rem; }
 .prompt:hover:enabled { border-color: var(--brand); }
+.prompt-more { border: 1px solid #cde9d6; border-radius: 8px; background: var(--brand-light); }
+.prompt-more summary { padding: 8px 10px; color: var(--brand-dark); font-size: .86rem; font-weight: 600; cursor: pointer; }
+.prompt-more summary:hover { color: var(--brand); }
+.prompt-list { display: grid; gap: 7px; padding: 0 8px 8px; }
+.prompt-list .prompt { background: #fff; }
 
 dialog { width: min(460px, calc(100% - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); box-shadow: 0 16px 48px #0b382730; }
 dialog::backdrop { background: #0b382775; }

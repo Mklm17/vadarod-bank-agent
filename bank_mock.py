@@ -35,6 +35,31 @@ DEMO_RECURRING_DEBITS = (
     (28, "Аренда мастерской", 95000),
 )
 
+PAYROLL_EMPLOYEES = (
+    {"name": "Сотрудник DEMO-01", "amount_minor": 92000},
+    {"name": "Сотрудник DEMO-02", "amount_minor": 78000},
+)
+
+PAYROLL = {
+    "registry": "Демо № 01",
+    "status": "draft",
+    "employees": PAYROLL_EMPLOYEES,
+    "certificates": (
+        {"id": "tax-certificate", "title": "Об исполнении налоговых обязательств",
+         "document": "Образец DEMO-01"},
+        {"id": "fund-certificate", "title": "Об отсутствии обязательств перед Фондом",
+         "document": "Образец DEMO-02"},
+    ),
+    "salary_project": "Демореестр",
+}
+
+PRODUCTS = (
+    {"id": "cards", "title": "Корпоративные карты", "card": "Демокарта •• 4815",
+     "reference": "DEMO-BYN-4815", "currency": "BYN"},
+    {"id": "credit", "title": "Кредиты", "catalog": "Оборотное и инвестиционное финансирование"},
+    {"id": "deposit", "title": "Депозиты", "catalog": "Срочный депозит для бизнеса"},
+)
+
 OTHER_OPERATIONS = {
     "DEMO-RUB-4813": (
         {"date": "2026-11-28", "name": "ООО «Модуль»", "purpose": "Оплата тиража",
@@ -154,6 +179,12 @@ def get_bank_state() -> dict:
             "currency_rates": [item.copy() for item in DEMO_RATES],
             "payments": [item.copy() for item in PAYMENTS],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
+            "payroll": {
+                **{key: value for key, value in PAYROLL.items() if key != "employees"},
+                "employees": [item.copy() for item in PAYROLL_EMPLOYEES],
+                "certificates": [item.copy() for item in PAYROLL["certificates"]],
+            },
+            "products": [item.copy() for item in PRODUCTS],
         }
 
 

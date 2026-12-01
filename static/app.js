@@ -818,6 +818,8 @@ function appendSources(message, sources) {
   const labels = new Map([
     ["overview", "Счета"], ["operations", "Выписка"],
     ["payments", "Расчёты"], ["services", "Сервисы"],
+    ["payroll", "Зарплата"], ["products", "Продукты"],
+    ["settings", "Настройки"], ["other", "Прочее"],
   ]);
   const links = element("div", "message-sources");
   for (const route of sources) {

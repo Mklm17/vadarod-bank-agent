@@ -29,6 +29,7 @@ from bank_mock import (
     verify_payment,
 )
 from llm import GENERIC_RECIPIENT, HISTORY_PATTERN, reply_to
+from knowledge_base import snapshot as knowledge_snapshot
 from openrouter_intent import phrase_answer
 from sms import check_code, consume, request_code
 
@@ -115,6 +116,11 @@ def payment_recipient(recipient: str | ManualRecipient) -> dict:
 @app.get("/api/bank")
 def bank() -> dict:
     return get_bank_state()
+
+
+@app.get("/api/knowledge")
+def knowledge() -> dict:
+    return knowledge_snapshot()
 
 
 @app.get("/api/demo/failure")
@@ -217,12 +223,16 @@ def chat(request: ChatRequest) -> ChatResponse:
     for route, keywords in (
         ("overview", ("остаток", "счета")),
         ("operations", ("выписк", "операци", "списани")),
-        ("payments", ("поручени", "черновик")),
-        ("services", ("контрагент", "справочник", "курсы")),
+        ("payments", ("поручени", "черновик", "подтвержд")),
+        ("payroll", ("зарплат", "реестр", "сотрудник", "справк", "справок")),
+        ("products", ("продукт", "кредит", "депозит", "карт")),
+        ("services", ("контрагент", "справочник", "курс")),
+        ("settings", ("настройк", "сбой", "скрыва")),
+        ("other", ("профил", "реквизит организации")),
     ):
         if any(keyword in evidence for keyword in keywords):
             sources.append(route)
-    if steps and pending is None:
+    if steps and pending is None and not steps[0].startswith("База знаний:"):
         topic = "объяснение прошлого ответа" if explanation else "сведения из демоаккаунта"
         reply = phrase_answer(message, topic, reply)
     return ChatResponse(reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(), sources=sources)
