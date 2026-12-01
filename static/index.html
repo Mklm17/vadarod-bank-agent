@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="page-type" content="software">
     <meta name="site-kind" content="software">
-    <title>Линия 47 — банк для бизнеса</title>
-    <meta name="theme-color" content="#f2f6f3">
-    <link rel="icon" href="/brand.svg" type="image/svg+xml">
+    <title>СберБизнес Беларусь — демо VADAROD</title>
+    <meta name="theme-color" content="#f2f6f6">
+    <link rel="icon" href="/sber-business.png" type="image/png">
     <link rel="stylesheet" href="/style.css">
     <script src="/app.js" defer></script>
   </head>
@@ -25,17 +25,17 @@
 
     <a class="skip-link" href="#content">Перейти к содержимому</a>
     <aside class="sidebar">
-      <a class="brand" href="#overview" aria-label="Линия 47, обзор">
-        <img class="brand-mark" src="/brand.svg" width="39" height="39" alt="">
-        <span><strong>Линия 47</strong><small>Банк для бизнеса</small></span>
+      <a class="brand" href="#overview" aria-label="СберБизнес Беларусь, главная">
+        <img class="brand-mark" src="/sber-business.png" width="39" height="39" alt="">
+        <span><strong>СберБизнес</strong><small>Беларусь</small></span>
       </a>
       <nav class="navigation" aria-label="Разделы банка">
-        <a href="#overview" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-overview"/></svg>Обзор</a>
-        <a href="#operations" data-view="operations"><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Операции</a>
+        <a href="#overview" data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-overview"/></svg>Главная</a>
+        <a href="#operations" data-view="operations"><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Выписки</a>
         <a href="#payments" data-view="payments"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Платежи</a>
         <a href="#assistant" data-view="assistant"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg>Помощник</a>
       </nav>
-      <div class="sidebar-note">Вымышленный банк<span>Прототип VADAROD</span></div>
+      <div class="sidebar-note">Прототип VADAROD<span>Тестовые счета и операции</span></div>
     </aside>
 
     <div class="shell">
@@ -56,7 +56,7 @@
 
         <section id="overview" class="view" aria-labelledby="overview-title">
           <header class="page-heading">
-            <h1 id="overview-title" tabindex="-1">Обзор</h1>
+            <h1 id="overview-title" tabindex="-1">Главная</h1>
             <p>Счёт и последние операции вашего бизнеса</p>
           </header>
           <div class="overview-grid">
@@ -65,12 +65,15 @@
               <h2>Расчётный счёт</h2>
               <p class="account-balance" data-balance><span>—</span> <small>BYN</small></p>
               <p class="account-reference">Доступно · <span id="account-ending">—</span></p>
-              <button type="button" class="button account-link" id="account-details" disabled>Реквизиты счёта <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+              <div class="account-actions">
+                <button type="button" class="button account-link" id="account-details" disabled>Реквизиты</button>
+                <a class="button account-link" href="#operations">Выписка <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
+              </div>
             </div>
             <div class="overview-side">
               <article class="assistant-card">
                 <svg class="icon assistant-icon" aria-hidden="true"><use href="#icon-spark"/></svg>
-                <h2>Помощник</h2>
+                <h2>ИИ-помощник</h2>
                 <p>Узнайте остаток по счёту или спросите о расходах на аренду.</p>
                 <a class="text-link" href="#assistant">Открыть чат <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
               </article>
@@ -94,7 +97,7 @@
 
         <section id="operations" class="view" aria-labelledby="operations-title" hidden>
           <header class="page-heading">
-            <h1 id="operations-title" tabindex="-1">Операции</h1>
+            <h1 id="operations-title" tabindex="-1">Счета и выписки</h1>
             <p>Выписка по расчётному счёту</p>
           </header>
           <div class="panel ledger">
@@ -136,7 +139,7 @@
             <div class="panel chat">
               <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
                 <li class="message">
-                  <strong>Помощник Линии 47</strong>
+                  <strong>Помощник</strong>
                   <p>Здравствуйте! Спросите, сколько денег на счёте или сколько вы потратили на аренду.</p>
                 </li>
               </ol>

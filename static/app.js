@@ -276,7 +276,7 @@ form.addEventListener("submit", async (event) => {
     });
     if (!response.ok) throw new Error("Chat request failed");
     const result = await response.json();
-    addMessage("Помощник Линии 47", result.reply, false, result.steps);
+    addMessage("Помощник", result.reply, false, result.steps);
     status.textContent = "";
   } catch {
     pendingMessage.remove();
