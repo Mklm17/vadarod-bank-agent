@@ -7,7 +7,7 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 
-MODEL = "google/gemini-2.5-flash-lite"
+MODEL = "qwen/qwen3-30b-a3b-instruct-2507"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 INTENTS = (
     "balance", "rent_expenses", "balance_and_rent", "find_payment", "prepare_payment", "unknown"
@@ -67,7 +67,6 @@ def classify_intent(message: str) -> str | None:
         ],
         "temperature": 0,
         "max_tokens": 64,
-        "reasoning": {"enabled": False},
         "response_format": {
             "type": "json_schema",
             "json_schema": {
