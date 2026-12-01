@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from bank_mock import PaymentError, confirm_payment, get_bank_state, repeat_payment
+from bank_mock import PaymentError, cancel_payment, confirm_payment, get_bank_state, repeat_payment
 from llm import reply_to
 
 app = FastAPI(title="VADAROD Bank Agent")
@@ -20,6 +20,8 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     steps: list[str]
+    pending_payment: dict | None = None
+    bank_state: dict
 
 
 @app.get("/api/bank")
@@ -43,10 +45,18 @@ def confirm(payment_id: str) -> dict:
         raise HTTPException(error.status_code, str(error)) from error
 
 
+@app.post("/api/payments/{payment_id}/cancel")
+def cancel(payment_id: str) -> dict:
+    try:
+        return cancel_payment(payment_id)
+    except PaymentError as error:
+        raise HTTPException(error.status_code, str(error)) from error
+
+
 @app.post("/api/chat")
 def chat(request: ChatRequest) -> ChatResponse:
-    reply, steps = reply_to(request.message)
-    return ChatResponse(reply=reply, steps=steps)
+    reply, steps, pending = reply_to(request.message)
+    return ChatResponse(reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state())
 
 
 app.mount(

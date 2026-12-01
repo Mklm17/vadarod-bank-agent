@@ -1,19 +1,91 @@
 """Локальные сценарии чата на вымышленных данных."""
 
-from bank_mock import format_amount, get_bank_state
+import re
+from datetime import date
+
+from bank_mock import (
+    PaymentError,
+    create_payment_draft,
+    find_counterparty,
+    find_latest_outgoing,
+    format_amount,
+    get_bank_state,
+)
+
+PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
+PAYMENT_PATTERN = re.compile(
+    PAYMENT_COMMAND
+    + r"\s+(?P<recipient>[^\n]+?)(?:\s+на)?\s+"
+    + r"(?P<amount>(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[,.][0-9]{1,2})?)"
+    + r"\s*(?:byn|белорусских рублей|руб(?:\.|лей|ля)?)\s+"
+    + r"(?P<purpose>за\s+[^\n]+|назначение\s*:\s*[^\n]+)",
+    re.IGNORECASE,
+)
+HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори) последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
 
 
-def reply_to(message: str) -> tuple[str, list[str]]:
+def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> tuple[str, list[str], dict | None]:
+    try:
+        draft, bank_steps = create_payment_draft(counterparty, amount, purpose)
+    except PaymentError as error:
+        if error.status_code == 409:
+            steps.append(f"Проверен остаток: {error}")
+            return f"Для платежа на {format_amount(amount)} недостаточно средств.", steps, None
+        return str(error), steps, None
+    return "Проверьте реквизиты и сумму, затем подтвердите или отмените платёж.", steps + bank_steps, draft
+
+
+def _history_request(action: str, recipient: str | None) -> tuple[str, list[str], dict | None]:
+    if not recipient:
+        return "Какому контрагенту? Укажите название или УНП для поиска в выписке.", [], None
+    counterparty = find_counterparty(recipient)
+    if counterparty is None:
+        return "Контрагент не найден. Проверьте название или укажите УНП из справочника.", [], None
+    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+    operation = find_latest_outgoing(counterparty)
+    if operation is None:
+        steps.append("В демовыписке по этому контрагенту нет списаний.")
+        return "Платёж не найден. Укажите другого контрагента или задайте сумму и назначение нового платежа.", steps, None
+    amount = -operation["amount_minor"]
+    purpose = operation["purpose"]
+    shown_date = date.fromisoformat(operation["date"]).strftime("%d.%m.%Y")
+    result = f"Последний платёж {counterparty['name']} в демовыписке от {shown_date} на {format_amount(amount)}. Назначение: «{purpose}»."
+    steps.append(f"Найдено последнее списание в демовыписке от {shown_date}.")
+    if action.casefold() == "повтори":
+        reply, steps, draft = _draft(counterparty, amount, purpose, steps)
+        return result + " " + reply, steps, draft
+    return result, steps, None
+
+
+def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
+    match = PAYMENT_PATTERN.fullmatch(message)
+    if not match:
+        return ("Укажите получателя, сумму в BYN и назначение. Например: "
+                "«Подготовь платёж Принтком на 320,50 BYN за упаковку».", [], None)
+
+    counterparty = find_counterparty(match["recipient"])
+    if counterparty is None:
+        return ("Получатель не найден. В демобанке доступны Принтком, Квартал и Модуль.",
+                ["В справочнике демобанка нет точного совпадения."], None)
+
+    whole, _, fraction = "".join(match["amount"].split()).replace(",", ".").partition(".")
+    amount = int(whole) * 100 + int(fraction.ljust(2, "0"))
+    purpose = re.sub(r"^назначение\s*:\s*", "", match["purpose"], flags=re.IGNORECASE).strip()
+    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+    return _draft(counterparty, amount, purpose, steps)
+
+
+def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
+    history = HISTORY_PATTERN.fullmatch(message)
+    if history:
+        return _history_request(*history.groups())
+    if re.match(PAYMENT_COMMAND + r"\b", query):
+        return _draft_from_message(message)
+    if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
+        return "Откройте платёжное поручение и выберите нужное действие.", [], None
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
     asks_rent = "аренд" in query
-    asks_payment = any(word in query for word in ("переведи", "оплати", "создай платёж",
-                                                  "создай платеж", "подтверди", "спиши"))
-    if asks_payment:
-        return (
-            "В этой версии можно посмотреть пример платёжного поручения в разделе «Платежи».",
-            [],
-        )
 
     replies = []
     steps = []
@@ -27,5 +99,6 @@ def reply_to(message: str) -> tuple[str, list[str]]:
         replies.append(f"Расходы на аренду по демовыписке — {format_amount(total)}.")
         steps.append("Просмотрена демовыписка и просуммированы списания в категории «Аренда».")
     if not replies:
-        return ("Демочат на связи. Спросите про баланс счёта или расходы на аренду.", [])
-    return " ".join(replies), steps
+        return ("Спросите про баланс, расходы на аренду или подготовьте платёж по примеру справа.",
+                [], None)
+    return " ".join(replies), steps, None

@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
+from audit import record
+
 ACCOUNT = {
     "label": "Расчётный счёт",
     "owner": "ИП Алексей Ланской",
@@ -27,13 +29,24 @@ OPERATIONS = [
 PAYMENTS = [
     {"id": "014", "date": "2026-12-01", "name": "ООО «Принтком»",
      "purpose": "Оплата упаковки по счёту № 42", "amount_minor": 64000,
-     "status": "awaiting", "reference": "DEMO-BYN-7340", "category": "Поставщики"},
+     "status": "awaiting", "reference": "DEMO-BYN-7340", "category": "Поставщики",
+     "unp": "DEMO-UNP-001", "bic": "DEMO-BIC"},
     {"id": "013", "date": "2026-11-28", "name": "ООО «Квартал»",
      "purpose": "Аренда мастерской за ноябрь", "amount_minor": 95000,
-     "status": "completed", "reference": "DEMO-BYN-3921", "category": "Аренда"},
+     "status": "completed", "reference": "DEMO-BYN-3921", "category": "Аренда",
+     "unp": "DEMO-UNP-002", "bic": "DEMO-BIC"},
 ]
 
 LOCK = Lock()
+
+COUNTERPARTIES = {
+    "принтком": {"name": "ООО «Принтком»", "reference": "DEMO-BYN-7340",
+                 "unp": "DEMO-UNP-001", "bic": "DEMO-BIC", "category": "Поставщики"},
+    "квартал": {"name": "ООО «Квартал»", "reference": "DEMO-BYN-3921",
+                "unp": "DEMO-UNP-002", "bic": "DEMO-BIC", "category": "Аренда"},
+    "модуль": {"name": "ООО «Модуль»", "reference": "DEMO-BYN-1765",
+               "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики"},
+}
 
 
 class PaymentError(Exception):
@@ -62,6 +75,61 @@ def _bank_date() -> str:
     return datetime.now(timezone(timedelta(hours=3))).date().isoformat()
 
 
+def find_counterparty(name: str) -> dict | None:
+    key = name.casefold().strip().removeprefix("ооо ").strip(" «»\".?!")
+    key = {"принткому": "принтком", "кварталу": "квартал", "модулю": "модуль"}.get(key, key)
+    for alias, counterparty in COUNTERPARTIES.items():
+        if key in (alias, counterparty["unp"].casefold()):
+            record("counterparty.lookup", result="found")
+            return counterparty.copy()
+    record("counterparty.lookup", result="not_found")
+    return None
+
+
+def find_latest_outgoing(counterparty: dict) -> dict | None:
+    with LOCK:
+        operation = next(
+            (item for item in OPERATIONS if item["name"] == counterparty["name"] and item["amount_minor"] < 0),
+            None,
+        )
+        record("operations.search", result="found" if operation else "empty")
+        return operation.copy() if operation else None
+
+
+def _insert_draft(fields: dict) -> dict:
+    draft = {
+        **fields,
+        "id": f"{max(int(payment['id']) for payment in PAYMENTS) + 1:03}",
+        "date": _bank_date(),
+        "status": "awaiting",
+    }
+    record("payment.draft", result="awaiting", payment_id=draft["id"], amount_minor=draft["amount_minor"])
+    PAYMENTS.insert(0, draft)
+    return draft.copy()
+
+
+def _check_funds(amount: int) -> None:
+    record("account.balance.check", result="insufficient" if amount > ACCOUNT["balance_minor"] else "sufficient")
+    if amount > ACCOUNT["balance_minor"]:
+        raise PaymentError(409, f"На счёте доступно {format_amount(ACCOUNT['balance_minor'])}.")
+
+
+def create_payment_draft(counterparty: dict, amount: int, purpose: str) -> tuple[dict, list[str]]:
+    if amount <= 0 or not 1 <= len(purpose) <= 140:
+        raise PaymentError(422, "Укажите положительную сумму и назначение до 140 символов.")
+    with LOCK:
+        _check_funds(amount)
+        steps = [f"Проверен остаток счёта: {format_amount(ACCOUNT['balance_minor'])}."]
+        for payment in PAYMENTS:
+            if (payment["status"] == "awaiting" and payment["reference"] == counterparty["reference"]
+                and payment["amount_minor"] == amount and payment["purpose"].casefold() == purpose.casefold()):
+                steps.append("Найден совпадающий черновик, ожидающий подтверждения.")
+                return payment.copy(), steps
+        draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose})
+        steps.append(f"Создан черновик № {draft['id']}. Он ждёт подтверждения.")
+        return draft, steps
+
+
 def repeat_payment(payment_id: str) -> dict:
     with LOCK:
         original = _find_payment(payment_id)
@@ -70,15 +138,7 @@ def repeat_payment(payment_id: str) -> dict:
         for payment in PAYMENTS:
             if payment.get("repeated_from") == payment_id and payment["status"] == "awaiting":
                 return payment.copy()
-        draft = {
-            **original,
-            "id": f"{max(int(payment['id']) for payment in PAYMENTS) + 1:03}",
-            "date": _bank_date(),
-            "status": "awaiting",
-            "repeated_from": payment_id,
-        }
-        PAYMENTS.insert(0, draft)
-        return draft.copy()
+        return _insert_draft({**original, "repeated_from": payment_id})
 
 
 def confirm_payment(payment_id: str) -> dict:
@@ -86,9 +146,10 @@ def confirm_payment(payment_id: str) -> dict:
         payment = _find_payment(payment_id)
         if payment["status"] == "completed":
             return payment.copy()
+        if payment["status"] != "awaiting":
+            raise PaymentError(409, "Поручение больше не ожидает подтверждения.")
         amount = payment["amount_minor"]
-        if amount > ACCOUNT["balance_minor"]:
-            raise PaymentError(409, "На расчётном счёте недостаточно средств.")
+        _check_funds(amount)
         operation = {
             "date": _bank_date(),
             "name": payment["name"],
@@ -96,9 +157,21 @@ def confirm_payment(payment_id: str) -> dict:
             "category": payment["category"],
             "amount_minor": -amount,
         }
+        record("payment.confirm", result="confirmed", payment_id=payment_id, amount_minor=amount)
         ACCOUNT["balance_minor"] -= amount
         OPERATIONS.insert(0, operation)
         payment["status"] = "completed"
+        return payment.copy()
+
+
+def cancel_payment(payment_id: str) -> dict:
+    with LOCK:
+        payment = _find_payment(payment_id)
+        if payment["status"] == "completed":
+            raise PaymentError(409, "Платёж уже проведён.")
+        if payment["status"] != "cancelled":
+            record("payment.cancel", result="cancelled", payment_id=payment_id)
+        payment["status"] = "cancelled"
         return payment.copy()
 
 

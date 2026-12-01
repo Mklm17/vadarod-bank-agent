@@ -12,8 +12,9 @@ const detailsTitle = document.querySelector("#details-title");
 const detailsList = document.querySelector("#details-list");
 const detailsStatus = document.querySelector("#details-status");
 const paymentAction = document.querySelector("#payment-action");
+const cancelPayment = document.querySelector("#cancel-payment");
 const closeDetails = document.querySelector("#close-details");
-const statusNames = { awaiting: "Ожидает подтверждения", completed: "Проведён" };
+const statusNames = { awaiting: "Ожидает подтверждения", completed: "Проведён", cancelled: "Отменён" };
 let bankState;
 
 function showView(focus = false) {
@@ -69,6 +70,8 @@ function showDetails(title, fields) {
   detailsStatus.textContent = "";
   paymentAction.hidden = true;
   paymentAction.onclick = null;
+  cancelPayment.hidden = true;
+  cancelPayment.onclick = null;
   if (!dialog.open) dialog.showModal();
 }
 
@@ -132,14 +135,18 @@ function showPayment(payment, notice = "") {
     ["Счёт списания", account.reference],
     ["Получатель", payment.name],
     ["Счёт получателя", payment.reference],
+    ["УНП", payment.unp],
+    ["БИК", payment.bic],
     ["Сумма", formatAmount(payment.amount_minor) + " " + account.currency],
     ["Назначение", payment.purpose],
   ]);
   const awaiting = payment.status === "awaiting";
   detailsStatus.textContent = notice || (awaiting ? "Операция изменит только демобаланс." : "");
-  paymentAction.hidden = false;
+  paymentAction.hidden = payment.status === "cancelled";
   paymentAction.textContent = awaiting ? "Подтвердить демоплатёж" : "Повторить платёж";
   paymentAction.onclick = () => updatePayment(payment.id, awaiting ? "confirm" : "repeat");
+  cancelPayment.hidden = !awaiting;
+  cancelPayment.onclick = () => updatePayment(payment.id, "cancel");
 }
 
 dialog.addEventListener("cancel", (event) => {
@@ -148,6 +155,7 @@ dialog.addEventListener("cancel", (event) => {
 
 async function updatePayment(id, action) {
   paymentAction.disabled = true;
+  cancelPayment.disabled = true;
   closeDetails.disabled = true;
   detailsStatus.textContent = "Обновляем поручение…";
 
@@ -163,14 +171,17 @@ async function updatePayment(id, action) {
     }
 
     await loadBank();
-    const notice = action === "repeat"
-      ? "Черновик готов. Проверьте сумму и реквизиты перед подтверждением."
-      : "Демоплатёж проведён.";
-    showPayment(payment, notice);
+    const notices = {
+      repeat: "Черновик готов. Проверьте сумму и реквизиты перед подтверждением.",
+      confirm: "Демоплатёж проведён.",
+      cancel: "Демоплатёж отменён.",
+    };
+    showPayment(payment, notices[action]);
   } catch {
     detailsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
   } finally {
     paymentAction.disabled = false;
+    cancelPayment.disabled = false;
     closeDetails.disabled = false;
     closeDetails.focus();
   }
@@ -181,23 +192,7 @@ async function loadBank() {
   try {
     const response = await fetch("/api/bank", { signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error("Bank request failed");
-    bankState = await response.json();
-    const { account, operations, payments } = bankState;
-    document.querySelector("[data-owner]").textContent = account.owner;
-    document.querySelector("[data-balance] span").textContent = formatAmount(account.balance_minor);
-    document.querySelector("[data-balance] small").textContent = account.currency;
-    document.querySelector("#account-ending").textContent = "•• " + account.reference.slice(-4);
-    accountDetails.disabled = false;
-    const pending = payments.filter((payment) => payment.status === "awaiting").length;
-    document.querySelector("#payment-note").textContent = pending
-      ? "Ожидают подтверждения: " + pending
-      : "Платёжные поручения";
-    renderOperations(document.querySelector("#recent-operations"), operations.slice(0, 3));
-    filterOperations();
-    document.querySelector("#payment-list").replaceChildren(...(
-      payments.length ? payments.map(renderPayment) : [element("p", "empty-state", "Поручений пока нет.")]
-    ));
-    bankError.hidden = true;
+    renderBank(await response.json());
   } catch {
     bankError.hidden = false;
     for (const id of ["recent-operations", "all-operations", "payment-list"]) {
@@ -206,6 +201,26 @@ async function loadBank() {
   } finally {
     retry.disabled = false;
   }
+}
+
+function renderBank(state) {
+  bankState = state;
+  const { account, operations, payments } = state;
+  document.querySelector("[data-owner]").textContent = account.owner;
+  document.querySelector("[data-balance] span").textContent = formatAmount(account.balance_minor);
+  document.querySelector("[data-balance] small").textContent = account.currency;
+  document.querySelector("#account-ending").textContent = "•• " + account.reference.slice(-4);
+  accountDetails.disabled = false;
+  const pending = payments.filter((payment) => payment.status === "awaiting").length;
+  document.querySelector("#payment-note").textContent = pending
+    ? "Ожидают подтверждения: " + pending
+    : "Платёжные поручения";
+  renderOperations(document.querySelector("#recent-operations"), operations.slice(0, 3));
+  filterOperations();
+  document.querySelector("#payment-list").replaceChildren(...(
+    payments.length ? payments.map(renderPayment) : [element("p", "empty-state", "Поручений пока нет.")]
+  ));
+  bankError.hidden = true;
 }
 
 retry.addEventListener("click", loadBank);
@@ -243,6 +258,22 @@ function addMessage(author, text, fromUser = false, steps = []) {
   return item;
 }
 
+function appendDraft(message, payment) {
+  const card = element("div", "draft-preview");
+  const open = element("button", "button secondary", "Открыть поручение № " + payment.id);
+  open.type = "button";
+  open.addEventListener("click", () => {
+    showPayment(bankState.payments.find((current) => current.id === payment.id) ?? payment);
+  });
+  card.append(
+    element("strong", "", payment.name),
+    element("p", "", formatAmount(payment.amount_minor) + " " + bankState.account.currency + " · " + payment.purpose),
+    open,
+  );
+  message.append(card);
+  messages.scrollTop = messages.scrollHeight;
+}
+
 for (const prompt of prompts) {
   prompt.addEventListener("click", () => {
     input.value = prompt.textContent.trim();
@@ -276,7 +307,9 @@ form.addEventListener("submit", async (event) => {
     });
     if (!response.ok) throw new Error("Chat request failed");
     const result = await response.json();
-    addMessage("Помощник", result.reply, false, result.steps);
+    renderBank(result.bank_state);
+    const reply = addMessage("Помощник", result.reply, false, result.steps);
+    if (result.pending_payment) appendDraft(reply, result.pending_payment);
     status.textContent = "";
   } catch {
     pendingMessage.remove();

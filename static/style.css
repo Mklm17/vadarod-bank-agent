@@ -125,6 +125,7 @@ h2 { font-size: 1.12rem; font-weight: 700; line-height: 1.3; }
 .payment-row .button { min-height: 36px; }
 .payment-state { display: inline-block; margin-top: 4px; padding: 2px 7px; border-radius: 5px; background: var(--green-light); color: var(--green); font-size: .75rem; font-weight: 650; }
 .payment-state.awaiting { background: var(--amber-light); color: var(--amber); }
+.payment-state.cancelled { background: var(--canvas); color: var(--muted); }
 
 .filters { display: flex; gap: 16px; padding: 16px 21px; border-bottom: 1px solid var(--line); }
 .filters label, .composer label { display: grid; gap: 5px; font-size: .84rem; font-weight: 600; }
@@ -145,6 +146,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .message details { margin-top: 7px; padding-top: 6px; border-top: 1px solid #dce7df; color: var(--muted); font-size: .82rem; }
 .message summary { color: var(--brand-dark); cursor: pointer; }
 .message ol { margin: 5px 0 0; padding-left: 18px; }
+.draft-preview { display: grid; justify-items: start; gap: 5px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
 .composer { border-top: 1px solid var(--line); padding: 13px 15px 6px; }
 .composer-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 5px; }
 #chat-status { min-height: 1.4em; margin-top: 3px; color: var(--muted); font-size: .8rem; }
