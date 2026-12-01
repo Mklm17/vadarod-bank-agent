@@ -3,7 +3,7 @@
 import re
 from datetime import date
 
-from assistant_data import forecast_reply, read_account_data
+from assistant_data import ACCOUNTS_STEP, forecast_reply, read_account_data
 from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
@@ -16,7 +16,7 @@ from bank_mock import (
     format_amount,
     get_bank_state,
 )
-from openrouter_intent import classify_intent
+from openrouter_intent import classify_intent, classify_intents  # noqa: F401 (classify_intent re-exported)
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
 PAYMENT_PATTERN = re.compile(
@@ -140,18 +140,67 @@ def _expense_breakdown(bank: dict) -> str:
     return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
+def _statement_reply(bank: dict) -> str:
+    lines = []
+    for item in bank["operations"]:
+        shown_date = date.fromisoformat(item["date"]).strftime("%d.%m.%Y")
+        sign = "+" if item["amount_minor"] > 0 else "−"
+        lines.append(
+            f"{shown_date} · {item['name']} · {item['purpose']} · {sign}{format_amount(item['amount_minor'])}"
+        )
+    return "Операции в демовыписке:\n" + "\n".join(lines)
+
+
+FORECAST_PATTERN = re.compile(r"до конца месяца|прогноз (?:остатка|баланса)|хватит.*предстоящ")
+FOREIGN_CURRENCY = re.compile(r"(?<!\w)(?:byn|eur|rub|usd)(?!\w)|евро|доллар|рубл")
+
+
+def _local_intents(message: str) -> dict[str, list[str]]:
+    """Все аналитические интенты, найденные словарём, без ранних выходов.
+
+    Ключи: forecast, statement, balance, expenses (значение — категории расходов).
+    Пустой словарь означает, что локальных признаков нет и нужен классификатор.
+    Сведения о счетах/курсах/статусах/контрагентах собирает ``read_account_data``.
+    """
+    query = message.casefold()
+    parts: dict[str, list[str]] = {}
+    if FORECAST_PATTERN.search(query):
+        parts["forecast"] = []
+    if any(word in query for word in STATEMENT_WORDS) and not FOREIGN_CURRENCY.search(query):
+        parts["statement"] = []
+    if any(word in query for word in ("баланс", "остаток", "денег на")):
+        parts["balance"] = []
+    categories = _expense_categories(message)
+    if categories or any(word in query for word in EXPENSE_WORDS):
+        parts["expenses"] = categories
+    if not parts and read_account_data(query) is not None:
+        parts["account_data"] = []
+    return parts
+
+
+def _model_parts(intents: tuple[str, ...]) -> dict[str, list[str]]:
+    """Переводит интенты модели в те же части ответа, что и словарный разбор."""
+    parts: dict[str, list[str]] = {}
+    if "balance" in intents:
+        parts["balance"] = []
+    if "rent_expenses" in intents:
+        parts["expenses"] = ["Аренда"]
+    elif "expenses" in intents:
+        parts["expenses"] = []
+    if "statement" in intents:
+        parts["statement"] = []
+    return parts
+
+
 def reply_to(message: str) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
-    if "где" in query:
+    if re.search(r"(?<!\w)где(?!\w)", query):
         if "выписк" in query:
             return "Откройте «Выписка» и выберите нужный счёт и период.", ["Раздел банковской выписки."], None
         if re.search(r"плат[её]ж|поручени|документ", query):
             return "Откройте «Расчёты». Там можно найти поручение по статусу или создать новое.", ["Раздел платёжных поручений."], None
         if "реквизит" in query:
             return "На главной откройте «Реквизиты» рядом с расчётным счётом.", ["Главная, реквизиты и остаток счёта."], None
-    if re.search(r"до конца месяца|прогноз (?:остатка|баланса)|хватит.*предстоящ", query):
-        reply, steps = forecast_reply()
-        return reply, steps, None
     history = HISTORY_PATTERN.fullmatch(message)
     if history:
         return _history_request(*history.groups())
@@ -159,47 +208,43 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return _draft_from_message(message)
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
-    if re.fullmatch(r"(?:(?:покажи|посмотри|найди)(?: мне)?\s+)?(?:мои\s+)?платежи[.?!]?", query):
-        return "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?", [], None
-    data = read_account_data(query)
-    if data:
-        reply, steps = data
-        return reply, steps, None
-    asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
-    categories = _expense_categories(message)
-    asks_expenses = bool(categories) or any(word in query for word in EXPENSE_WORDS)
-    model_steps = []
-    if not (asks_balance or asks_expenses):
-        intent = classify_intent(message)
-        if intent and intent != "unknown":
+    parts = _local_intents(message)
+    model_steps: list[str] = []
+    intents: tuple[str, ...] = ()
+    if not parts:
+        # Локальные признаки не сработали — спрашиваем модель (может вернуть несколько интентов).
+        intents = classify_intents(message)
+        if intents:
             model_steps.append("По обезличенным признакам модель определила тип запроса.")
-        data = read_account_data(query, intent)
-        if data:
-            reply, steps = data
-            return reply, model_steps + steps, None
-        if intent == "find_payment":
+        if "find_payment" in intents:
             reply, steps, _ = _history_request("найди", counterparty_in_message(message))
             return reply, model_steps + steps, None
-        if intent == "prepare_payment":
+        if "prepare_payment" in intents:
             prefix = NATURAL_DRAFT_PREFIX.match(message)
-            if prefix:
-                reply, steps, draft = _draft_from_message("Подготовь платёж " + message[prefix.end():])
-                return reply, model_steps + steps, draft
-            return _draft_from_message(message)
-        asks_balance = intent in ("balance", "balance_and_rent")
-        if intent in ("rent_expenses", "balance_and_rent"):
-            categories = ["Аренда"]
-            asks_expenses = True
-        if intent == "expenses":
-            asks_expenses = True
+            text = "Подготовь платёж " + message[prefix.end():] if prefix else message
+            reply, steps, draft = _draft_from_message(text)
+            return reply, model_steps + steps, draft
+        parts = _model_parts(intents)
 
-    replies = []
+    replies: list[str] = []
     steps = model_steps
+    covers_balance = False
+    if "forecast" in parts:
+        reply, forecast_steps = forecast_reply()
+        replies.append(reply)
+        steps.extend(forecast_steps)
+        covers_balance = True
+    data = read_account_data(query, intents, skip_operations="statement" in parts)
+    if data and data[0]:
+        replies.append(data[0])
+        steps.extend(data[1])
+        covers_balance = covers_balance or ACCOUNTS_STEP in data[1]
     bank = get_bank_state()
-    if asks_balance:
+    if "balance" in parts and not covers_balance:
         replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
         steps.append("Получен доступный остаток расчётного счёта из демобанка (GET /api/bank).")
-    if asks_expenses:
+    if "expenses" in parts:
+        categories = parts["expenses"]
         if categories:
             replies.extend(_expense_reply(bank, categories))
             steps.append(
@@ -212,8 +257,13 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
                 "Просмотрена демовыписка (GET /api/bank) и просуммированы все списания "
                 "по категориям расходов."
             )
+    if "statement" in parts:
+        replies.append(_statement_reply(bank))
+        steps.append(
+            "Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."
+        )
     if not replies:
         return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы, "
                 "посчитать расходы на доставку, печать, аренду, упаковку и оплату по счетам. "
                 "Уточните, что именно хотите узнать.", [], None)
-    return "\n".join(replies), steps, None
+    return "\n\n".join(replies) if len(replies) > 1 else replies[0], steps, None

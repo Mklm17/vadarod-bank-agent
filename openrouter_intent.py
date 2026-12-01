@@ -46,16 +46,34 @@ SIGNALS = {
     "сколько": ("сколько", "какой", "какая", "какие", "насколько", "хват"),
     "нет": ("не", "нет"),
 }
+# Описание каждого интента — единый источник для системного промпта и документации.
+INTENT_DESCRIPTIONS = {
+    "balance": "остаток на основном расчётном счёте",
+    "rent_expenses": "расходы на аренду",
+    "balance_and_rent": "устаревший составной интент: остаток + аренда (используйте два интента)",
+    "expenses": "расходы по категориям: доставка, печать, упаковка, оплата по счетам или все расходы",
+    "statement": "полная выписка — все операции",
+    "find_payment": "найти последний платёж конкретному контрагенту",
+    "prepare_payment": "подготовить черновик платёжного поручения",
+    "accounts": "список счетов и остатки по ним, включая валютные",
+    "operations": "последние операции/выписка с фильтрами (валюта, контрагент, списания)",
+    "payment_status": "статусы платёжных поручений (на подписи, черновик, проведён, отменён)",
+    "counterparties": "справочник контрагентов и их реквизиты",
+    "currency_rates": "курсы валют",
+    "unknown": "неясный, неподдерживаемый запрос или отказ",
+}
+MAX_INTENTS = 4
 SYSTEM_PROMPT = (
-    "Классифицируй запрос предпринимателя по обезличенным смысловым меткам. "
-    "Фрагменты заменены маркером [...]. Выбери один intent: balance (остаток), "
-    "rent_expenses (расходы на аренду), balance_and_rent (оба), expenses (расходы "
-    "по категории: доставка, печать, упаковка, оплата по счетам), statement (все "
-    "операции выписки), find_payment (найти последний платёж конкретному контрагенту), "
-    "prepare_payment (черновик), accounts (список счетов), operations (выписка), "
-    "payment_status (статусы документов), counterparties (справочник), "
-    "currency_rates (курсы), unknown (неясный, неподдерживаемый запрос или отказ). "
-    "Не решай задачу, верни только intent."
+    "Ты классификатор запросов предпринимателя к бизнес-банку. Запрос заменён "
+    "обезличенными смысловыми метками, прочие слова — маркером […].\n"
+    "Доступные интенты:\n"
+    + "\n".join(f"- {name}: {text}" for name, text in INTENT_DESCRIPTIONS.items() if name != "balance_and_rent")
+    + "\nПравила:\n"
+    "1. Верни ВСЕ интенты, которые есть в запросе, в порядке упоминания (не более "
+    f"{MAX_INTENTS}). Например, «баланс и расходы на аренду» → [\"balance\", \"rent_expenses\"].\n"
+    "2. Если ничего не подходит — верни [\"unknown\"]. unknown не сочетается с другими.\n"
+    "3. Не решай задачу и не придумывай данные. Формат ответа строго JSON: "
+    "{\"intents\": [\"...\"]}."
 )
 
 def _intent_prompt(message: str) -> str:
@@ -73,16 +91,46 @@ def _intent_prompt(message: str) -> str:
     return " ".join(labels[:48])
 
 
-def classify_intent(message: str) -> str | None:
+def classify_intents(message: str) -> tuple[str, ...]:
+    """Список интентов запроса (составные запросы → несколько интентов).
+
+    Возвращает пустой кортеж, если признаков нет, ключ не задан, модель недоступна
+    или вернула только ``unknown``. Устаревший ``balance_and_rent`` раскрывается.
+    """
     prompt = _intent_prompt(message)
     if not prompt:
-        return None
+        return ()
     result = _complete(
-        SYSTEM_PROMPT, prompt, "bank_intent",
-        {"intent": {"type": "string", "enum": INTENTS}}, 64, 0,
+        SYSTEM_PROMPT, prompt, "bank_intents",
+        {"intents": {"type": "array", "items": {"type": "string", "enum": list(INTENTS)}}}, 96, 0,
     )
-    intent = result.get("intent") if result else None
-    return intent if intent in INTENTS else None
+    return normalize_intents(result.get("intents") if result else None)
+
+
+def normalize_intents(raw: object) -> tuple[str, ...]:
+    """Фильтрует ответ модели: только известные интенты, без дублей и ``unknown``."""
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return ()
+    intents: list[str] = []
+    for item in raw:
+        expanded = ("balance", "rent_expenses") if item == "balance_and_rent" else (item,)
+        for intent in expanded:
+            if intent in INTENTS and intent != "unknown" and intent not in intents:
+                intents.append(intent)
+    return tuple(intents[:MAX_INTENTS])
+
+
+def classify_intent(message: str) -> str | None:
+    """Обратная совместимость: один интент. Составной запрос → первый интент
+    (или ``balance_and_rent`` для пары остаток + аренда)."""
+    intents = classify_intents(message)
+    if not intents:
+        return None
+    if set(intents) == {"balance", "rent_expenses"}:
+        return "balance_and_rent"
+    return intents[0]
 
 
 def phrase_answer(message: str, topic: str, facts: str) -> str:

@@ -1,3 +1,4 @@
+import logging
 import re
 import uuid
 from collections import OrderedDict
@@ -9,6 +10,8 @@ from uuid import UUID
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
@@ -45,7 +48,7 @@ class ChatContext:
     reconciliation: str | None = None
 
 
-load_dotenv(Path(__file__).with_name(".env"), override=False)
+logger = logging.getLogger("vadarod")
 app = FastAPI(title="VADAROD Bank Agent")
 CHAT_CONTEXT: OrderedDict[UUID, ChatContext] = OrderedDict()
 CHAT_LOCK = Lock()
@@ -69,9 +72,47 @@ async def audit_context(request: Request, call_next):
         REQUEST.reset(request_token)
 
 
+ERROR_CODES = {
+    400: "bad_request", 401: "invalid_code", 404: "not_found", 405: "method_not_allowed",
+    409: "conflict", 410: "expired", 422: "validation_error", 429: "too_many_attempts",
+    500: "bank_unavailable",
+}
+
+
+def error_response(status: int, detail: str, **extra) -> JSONResponse:
+    """Единый формат ошибки: строковый ``detail`` (его читает фронтенд) + машинный ``error``."""
+    body = {"detail": detail, "error": {"code": ERROR_CODES.get(status, "error"), "status": status}}
+    body.update(extra)
+    return JSONResponse(status_code=status, content=body)
+
+
 @app.exception_handler(PaymentError)
 async def payment_error_handler(request: Request, error: PaymentError) -> JSONResponse:
-    return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
+    return error_response(error.status_code, str(error))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, error: StarletteHTTPException) -> JSONResponse:
+    detail = error.detail if isinstance(error.detail, str) else "Ошибка запроса."
+    return error_response(error.status_code, detail)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, error: RequestValidationError) -> JSONResponse:
+    fields = [".".join(str(part) for part in item["loc"] if part != "body") for item in error.errors()]
+    detail = "Проверьте поля запроса: " + ", ".join(dict.fromkeys(f for f in fields if f)) + "." if any(fields) else "Некорректный запрос."
+    errors = [{"field": f, "message": item["msg"]} for f, item in zip(fields, error.errors())]
+    return error_response(422, detail, errors=errors)
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, error: Exception) -> JSONResponse:
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Внутренняя ошибка сервиса. Повторите попытку позже.",
+                 "error": {"code": "internal_error", "status": 500}},
+    )
 
 
 class ChatRequest(BaseModel):
@@ -117,7 +158,7 @@ def payment_recipient(recipient: str | ManualRecipient) -> dict:
         return {**recipient.model_dump(), "category": "Другие списания"}
     counterparty = find_counterparty(recipient)
     if counterparty is None:
-        raise HTTPException(422, "Выберите получателя из справочника.")
+        raise HTTPException(status_code=422, detail="Выберите получателя из справочника.")
     return counterparty
 
 

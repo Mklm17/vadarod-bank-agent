@@ -111,8 +111,19 @@ def forecast_reply() -> tuple[str, list[str]]:
     )
 
 
-def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[str]] | None:
+ACCOUNTS_STEP = "Проверены доступные счета и остатки в демобанке."
+
+
+def read_account_data(
+    query: str, intent: str | tuple[str, ...] | list[str] | None = None, *, skip_operations: bool = False
+) -> tuple[str, list[str]] | None:
+    """Факты о счетах, поручениях, операциях, контрагентах и курсах.
+
+    ``intent`` — один интент (старый API) или несколько интентов модели.
+    ``skip_operations`` отключает блок операций, когда полную выписку уже строит ``llm``.
+    """
     query = query.casefold()
+    intents = {intent} if isinstance(intent, str) else set(intent or ())
     overview = bool(re.search(r"что .*на (?:мо[её]м )?(?:аккаунте|профиле)|обзор (?:аккаунта|счетов)|что у меня есть", query))
     asks_accounts = bool(re.search(r"все счета|по всем счетам|общий остаток|какие.*счета|список счетов|сколько.*счетов|мой (?:аккаунт|профиль)", query))
     asks_requisites = "реквизит" in query
@@ -122,25 +133,11 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
     asks_directory = "контрагент" in query
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
     currency = _currency(query)
-    amount = query_amount(query)
-    if amount is not None and not asks_payments and re.search(r"плат[её]ж|перевод|списан", query):
-        asks_operations = True
-    outgoing = bool(re.search(r"списан|потрат|расход|заплатил|затрат", query))
-    incoming = bool(re.search(r"поступлен|поступил|зачислен", query))
-    aggregate = "сколько" in query and (outgoing or incoming)
-    alias = counterparty_in_message(query)
-    if aggregate and (alias or currency or " за " in query or incoming):
-        asks_operations = True
-    if intent == "accounts":
-        asks_accounts = True
-    if intent in ("operations", "statement"):
-        asks_operations = True
-    if intent == "payment_status":
-        asks_payments = True
-    if intent == "counterparties":
-        asks_directory = True
-    if intent == "currency_rates":
-        asks_rates = True
+    asks_accounts = asks_accounts or "accounts" in intents
+    asks_operations = (asks_operations or "operations" in intents) and not skip_operations
+    asks_payments = asks_payments or "payment_status" in intents
+    asks_directory = asks_directory or "counterparties" in intents
+    asks_rates = asks_rates or "currency_rates" in intents
     if not any((overview, asks_accounts, asks_requisites, asks_rates, asks_payments,
                 asks_operations, asks_directory, asks_balance and currency)):
         return None
@@ -157,7 +154,7 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
         if overview:
             facts.append(f"Владелец: {bank['account']['owner']}.")
         facts.append(_accounts(accounts))
-        steps.append("Проверены доступные счета и остатки в демобанке.")
+        steps.append(ACCOUNTS_STEP)
     if overview or asks_payments:
         statuses = {
             "awaiting": r"на подписи|ожида",
