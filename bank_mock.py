@@ -1,5 +1,6 @@
 """Вымышленные данные для демонстрации бизнес-банка."""
 
+import re
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
@@ -74,6 +75,11 @@ COUNTERPARTIES = {
     "модуль": {"name": "ООО «Модуль»", "reference": "DEMO-BYN-1765",
                "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики"},
 }
+COUNTERPARTY_FORMS = {
+    "принткому": "принтком", "принткома": "принтком",
+    "кварталу": "квартал", "квартала": "квартал",
+    "модулю": "модуль", "модуля": "модуль",
+}
 
 
 class PaymentError(Exception):
@@ -108,13 +114,23 @@ def _bank_date() -> str:
 
 def find_counterparty(name: str) -> dict | None:
     key = name.casefold().strip().removeprefix("ооо ").strip(" «»\".?!")
-    key = {"принткому": "принтком", "кварталу": "квартал", "модулю": "модуль"}.get(key, key)
+    key = COUNTERPARTY_FORMS.get(key, key)
     for alias, counterparty in COUNTERPARTIES.items():
         if key in (alias, counterparty["unp"].casefold()):
             record("counterparty.lookup", result="found")
             return counterparty.copy()
     record("counterparty.lookup", result="not_found")
     return None
+
+
+def counterparty_in_message(message: str) -> str | None:
+    words = re.findall(r"demo-unp-[0-9]+|[а-яё]+", message.casefold())
+    names = {COUNTERPARTY_FORMS.get(word, word) for word in words}
+    matches = [
+        alias for alias, item in COUNTERPARTIES.items()
+        if alias in names or item["unp"].casefold() in names
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def find_latest_outgoing(counterparty: dict) -> dict | None:

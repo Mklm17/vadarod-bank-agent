@@ -5,12 +5,14 @@ from datetime import date
 
 from bank_mock import (
     PaymentError,
+    counterparty_in_message,
     create_payment_draft,
     find_counterparty,
     find_latest_outgoing,
     format_amount,
     get_bank_state,
 )
+from openrouter_intent import classify_intent
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
 PAYMENT_PATTERN = re.compile(
@@ -22,6 +24,12 @@ PAYMENT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори) последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
+NATURAL_DRAFT_PREFIX = re.compile(
+    r"(?:пожалуйста,?\s+)?(?:(?:мне нужно|можешь|можете)\s+)?"
+    r"(?:состав(?:ь|ить)|сформируй(?:те)?|сформировать|оформ(?:и|ить)|сдела(?:й|ть))\s+"
+    r"(?:плат[её]жное поручение|плат[её]ж|перевод)\s+(?:для\s+)?",
+    re.IGNORECASE,
+)
 
 
 def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> tuple[str, list[str], dict | None]:
@@ -86,9 +94,25 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
     asks_rent = "аренд" in query
+    model_steps = []
+    if not asks_balance and not asks_rent:
+        intent = classify_intent(message)
+        if intent and intent != "unknown":
+            model_steps.append("По обезличенным признакам модель определила тип запроса.")
+        if intent == "find_payment":
+            reply, steps, _ = _history_request("найди", counterparty_in_message(message))
+            return reply, model_steps + steps, None
+        if intent == "prepare_payment":
+            prefix = NATURAL_DRAFT_PREFIX.match(message)
+            if prefix:
+                reply, steps, draft = _draft_from_message("Подготовь платёж " + message[prefix.end():])
+                return reply, model_steps + steps, draft
+            return _draft_from_message(message)
+        asks_balance = intent in ("balance", "balance_and_rent")
+        asks_rent = intent in ("rent_expenses", "balance_and_rent")
 
     replies = []
-    steps = []
+    steps = model_steps
     bank = get_bank_state()
     if asks_balance:
         replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
