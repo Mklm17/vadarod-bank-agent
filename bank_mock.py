@@ -51,7 +51,7 @@ OPERATIONS = [
     {"date": "2026-11-30", "name": "ООО «Модуль»", "purpose": "Оплата по счёту № 31",
      "category": "Выручка", "amount_minor": 280000},
     {"date": "2026-11-28", "name": "ООО «Квартал»", "purpose": "Аренда мастерской за ноябрь",
-     "category": "Аренда", "amount_minor": -95000},
+     "category": "Аренда", "amount_minor": -95000, "payment_id": "013"},
     {"date": "2026-11-27", "name": "ООО «Принтком»", "purpose": "Печать упаковки",
      "category": "Поставщики", "amount_minor": -32000},
     {"date": "2026-11-26", "name": "ООО «Принтком»", "purpose": "Оплата упаковки по счёту № 39",
@@ -318,6 +318,7 @@ def confirm_payment(payment_id: str) -> dict:
             "purpose": payment["purpose"],
             "category": payment["category"],
             "amount_minor": -amount,
+            "payment_id": payment_id,
         }
         record("payment.confirm", result="confirmed", payment_id=payment_id, amount_minor=amount)
         ACCOUNT["balance_minor"] -= amount

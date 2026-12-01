@@ -32,6 +32,7 @@ from bank_mock import (
 )
 from llm import GENERIC_RECIPIENT, HISTORY_PATTERN, reply_to
 from openrouter_intent import MODEL_STATUS, begin_model_request, phrase_answer
+from reconcile import DOCUMENT, MONTH_WORD, STATUS_QUERY, reconcile_payment
 from sms import check_code, consume, request_code
 
 
@@ -41,6 +42,7 @@ class ChatContext:
     lookup: str | None = None
     statement: str | None = None
     payment_choice: bool = False
+    reconciliation: str | None = None
 
 
 load_dotenv(Path(__file__).with_name(".env"), override=False)
@@ -186,6 +188,7 @@ def chat(request: ChatRequest) -> ChatResponse:
     with CHAT_LOCK:
         context = CHAT_CONTEXT.get(conversation, ChatContext())
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
+    reconciliation = False
     if explanation:
         steps = list(context.steps)
         reply = "\n".join(f"• {step}" for step in steps) if steps else (
@@ -198,7 +201,23 @@ def chat(request: ChatRequest) -> ChatResponse:
         lookup = None
         statement = None
         payment_choice = False
-        if history and (not history[2] or GENERIC_RECIPIENT.fullmatch(history[2].strip())):
+        reconciliation_query = message if STATUS_QUERY.search(message) else None
+        clarification = ""
+        if not reconciliation_query and context.reconciliation and (
+            DOCUMENT.search(message)
+            or re.fullmatch(r"(?:это\s+)?(?:ооо\s+)?[\w«»\"-]+[.?!]?", message, re.IGNORECASE)
+            and counterparty_in_message(message)
+            or re.match(r"^(?:за|с|в)\s|^20\d{2}-", message.casefold())
+            or MONTH_WORD.fullmatch(message.casefold().rstrip(".?!"))
+        ):
+            reconciliation_query, clarification = context.reconciliation, message
+        if reconciliation_query:
+            reconciliation = True
+            reply, steps, needs_clarification = reconcile_payment(reconciliation_query, clarification)
+            pending = None
+            if not needs_clarification:
+                reconciliation_query = None
+        elif history and (not history[2] or GENERIC_RECIPIENT.fullmatch(history[2].strip())):
             lookup = history[1]
         elif context.lookup and re.fullmatch(r"(?:это\s+)?(?:ооо\s+)?[\w«»\"-]+[.?!]?", message, re.IGNORECASE):
             recipient = counterparty_in_message(message)
@@ -223,10 +242,11 @@ def chat(request: ChatRequest) -> ChatResponse:
                 subject = "Курс" if "курс" in previous else "Выписка" if "операции" in previous else "Остаток"
                 code = "RUB" if currency[1] == "рублях" else currency[1]
                 resolved = f"{subject} в {code}"
-        if lookup and not history:
-            reply, steps, pending = "Не нашёл такого контрагента. Попробуйте точное название или УНП.", [], None
-        else:
-            reply, steps, pending = reply_to(resolved)
+        if not reconciliation:
+            if lookup and not history:
+                reply, steps, pending = "Не нашёл такого контрагента. Попробуйте точное название или УНП.", [], None
+            else:
+                reply, steps, pending = reply_to(resolved)
         if PERIOD_MISSING.search(resolved.casefold()) and "За какой период" in reply:
             statement = PERIOD_MISSING.sub("", resolved.casefold()).strip()
         elif context.statement and resolved.startswith(context.statement) and not steps:
@@ -234,7 +254,9 @@ def chat(request: ChatRequest) -> ChatResponse:
         payment_choice = reply.startswith("Что посмотреть: проведённые операции")
         if conversation:
             with CHAT_LOCK:
-                CHAT_CONTEXT[conversation] = ChatContext(tuple(steps) or context.steps, lookup, statement, payment_choice)
+                CHAT_CONTEXT[conversation] = ChatContext(
+                    tuple(steps) or context.steps, lookup, statement, payment_choice, reconciliation_query
+                )
                 CHAT_CONTEXT.move_to_end(conversation)
                 if len(CHAT_CONTEXT) > 256:
                     CHAT_CONTEXT.popitem(last=False)
@@ -249,7 +271,7 @@ def chat(request: ChatRequest) -> ChatResponse:
     ):
         if any(keyword in evidence for keyword in keywords):
             sources.append(route)
-    if steps and pending is None:
+    if steps and pending is None and not reconciliation:
         topic = "объяснение прошлого ответа" if explanation else "сведения из демоаккаунта"
         reply = phrase_answer(message, topic, reply)
     return ChatResponse(
