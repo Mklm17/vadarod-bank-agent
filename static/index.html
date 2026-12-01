@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru" data-type="software">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="page-type" content="software">
+    <meta name="site-kind" content="software">
+    <title>VADAROD — помощник ИП</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <h1>VADAROD</h1>
+        <span>Демо</span>
+      </div>
+    </header>
+    <main class="workspace">
+      <section class="panel chat" aria-labelledby="chat-heading">
+        <header class="panel-header">
+          <h2 id="chat-heading">Помощник ИП</h2>
+        </header>
+        <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
+          <li class="message">
+            <strong>Помощник</strong>
+            <p>Привет! Отправьте сообщение, чтобы проверить связь с сервером.</p>
+          </li>
+        </ol>
+        <form class="composer" id="chat-form">
+          <label for="message">Сообщение</label>
+          <div class="composer-row">
+            <input id="message" name="message" maxlength="1000" required autocomplete="off">
+            <button type="submit">Отправить</button>
+          </div>
+          <p id="chat-status" role="status"></p>
+        </form>
+      </section>
+      <aside class="account" aria-labelledby="account-heading">
+        <h2 id="account-heading">Кабинет ИП (СДБО)</h2>
+        <section class="panel account-card">
+          <h3>Расчётный счёт</h3>
+          <p>Данные счёта появятся после подключения СДБО.</p>
+        </section>
+        <section class="panel account-card">
+          <h3>Последние операции</h3>
+          <p>История операций пока недоступна.</p>
+        </section>
+      </aside>
+    </main>
+  </body>
+</html>
