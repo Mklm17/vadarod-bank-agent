@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
+from bank_mock import get_bank_state
 from llm import reply_to
 
 app = FastAPI(title="VADAROD Bank Agent")
@@ -18,11 +19,18 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    steps: list[str]
+
+
+@app.get("/api/bank")
+def bank() -> dict:
+    return get_bank_state()
 
 
 @app.post("/api/chat")
 def chat(request: ChatRequest) -> ChatResponse:
-    return ChatResponse(reply=reply_to(request.message))
+    reply, steps = reply_to(request.message)
+    return ChatResponse(reply=reply, steps=steps)
 
 
 app.mount(

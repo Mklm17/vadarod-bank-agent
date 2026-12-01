@@ -1,28 +1,210 @@
+const views = [...document.querySelectorAll(".view")];
+const navigation = [...document.querySelectorAll(".navigation a")];
+const numberFormat = new Intl.NumberFormat("ru-BY", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const dateFormat = new Intl.DateTimeFormat("ru-BY", { day: "numeric", month: "short", timeZone: "UTC" });
+const search = document.querySelector("#operation-search");
+const direction = document.querySelector("#operation-direction");
+const bankError = document.querySelector("#bank-error");
+const retry = document.querySelector("#bank-retry");
+const accountDetails = document.querySelector("#account-details");
+const dialog = document.querySelector("#details");
+const detailsTitle = document.querySelector("#details-title");
+const detailsList = document.querySelector("#details-list");
+const statusNames = { awaiting: "Ожидает подтверждения", completed: "Проведён" };
+let bankState;
+
+function showView(focus = false) {
+  const hash = location.hash.slice(1);
+  if (hash === "content") return;
+  const target = views.find((view) => view.id === hash) ?? views[0];
+  for (const view of views) view.hidden = view !== target;
+  for (const link of navigation) {
+    if (link.dataset.view === target.id) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (focus) {
+    target.querySelector("h1").focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+showView();
+window.addEventListener("hashchange", () => showView(true));
+
+function element(tag, classes, text) {
+  const node = document.createElement(tag);
+  if (classes) node.className = classes;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function icon(name) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  const use = document.createElementNS(namespace, "use");
+  svg.classList.add("icon");
+  svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#icon-" + name);
+  svg.append(use);
+  return svg;
+}
+
+function formatAmount(amountMinor) {
+  return numberFormat.format(Math.abs(amountMinor) / 100);
+}
+
+function formatDate(date) {
+  return dateFormat.format(new Date(date));
+}
+
+function showDetails(title, fields) {
+  detailsTitle.textContent = title;
+  detailsList.replaceChildren();
+  for (const [label, value] of fields) {
+    detailsList.append(element("dt", "", label), element("dd", "", value));
+  }
+  dialog.showModal();
+}
+
+function operationRow(operation) {
+  const incoming = operation.amount_minor > 0;
+  const row = element("div", "ledger-row");
+  const marker = element("span", incoming ? "row-icon incoming" : "row-icon");
+  marker.append(icon(incoming ? "in" : "out"));
+  const name = element("span", "row-main");
+  name.append(element("strong", "", operation.name), element("span", "", operation.purpose));
+  const date = element("span", "row-meta", formatDate(operation.date) + " · " + operation.category);
+  const sign = incoming ? "+" : "−";
+  const amount = element("strong", incoming ? "row-amount incoming" : "row-amount", sign + formatAmount(operation.amount_minor) + " ");
+  amount.append(element("small", "", bankState.account.currency));
+  row.append(marker, name, date, amount);
+  return row;
+}
+
+function renderOperations(container, items) {
+  if (!items.length) {
+    container.replaceChildren(element("p", "empty-state", "По этому запросу операций нет."));
+    return;
+  }
+  container.replaceChildren(...items.map(operationRow));
+}
+
+function filterOperations() {
+  if (!bankState) return;
+  const query = search.value.trim().toLocaleLowerCase("ru");
+  const list = bankState.operations.filter((operation) => {
+    const matchesText = [operation.name, operation.category, operation.purpose]
+      .some((value) => value.toLocaleLowerCase("ru").includes(query));
+    const matchesDirection = direction.value === "all" ||
+      direction.value === (operation.amount_minor > 0 ? "incoming" : "outgoing");
+    return matchesText && matchesDirection;
+  });
+  renderOperations(document.querySelector("#all-operations"), list);
+}
+
+function renderPayment(payment) {
+  const row = element("div", "payment-row");
+  const marker = element("span", "row-icon");
+  marker.append(icon("document"));
+  const description = element("div");
+  const label = element("div", "row-main");
+  label.append(element("strong", "", payment.name), element("span", "", "№ " + payment.id + " · " + formatDate(payment.date)));
+  description.append(label, element("span", "payment-state " + payment.status, statusNames[payment.status]));
+  const amount = formatAmount(payment.amount_minor) + " " + bankState.account.currency;
+  const open = element("button", "button secondary", "Детали");
+  open.type = "button";
+  open.setAttribute("aria-label", "Детали поручения № " + payment.id);
+  open.addEventListener("click", () => {
+    showDetails("Платёжное поручение № " + payment.id, [
+      ["Статус", statusNames[payment.status]],
+      ["Счёт списания", bankState.account.reference],
+      ["Получатель", payment.name],
+      ["Счёт получателя", payment.reference],
+      ["Сумма", amount],
+      ["Назначение", payment.purpose],
+    ]);
+  });
+  row.append(marker, description, element("strong", "row-amount", amount), open);
+  return row;
+}
+
+async function loadBank() {
+  retry.disabled = true;
+  try {
+    const response = await fetch("/api/bank", { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error("Bank request failed");
+    bankState = await response.json();
+    const { account, operations, payments } = bankState;
+    document.querySelector("[data-owner]").textContent = account.owner;
+    document.querySelector("[data-balance] span").textContent = formatAmount(account.balance_minor);
+    document.querySelector("[data-balance] small").textContent = account.currency;
+    document.querySelector("#account-ending").textContent = "•• " + account.reference.slice(-4);
+    accountDetails.disabled = false;
+    const pending = payments.filter((payment) => payment.status === "awaiting").length;
+    document.querySelector("#payment-note").textContent = pending
+      ? "Ожидают подтверждения: " + pending
+      : "Платёжные поручения";
+    renderOperations(document.querySelector("#recent-operations"), operations.slice(0, 3));
+    filterOperations();
+    document.querySelector("#payment-list").replaceChildren(...(
+      payments.length ? payments.map(renderPayment) : [element("p", "empty-state", "Поручений пока нет.")]
+    ));
+    bankError.hidden = true;
+  } catch {
+    bankError.hidden = false;
+    for (const id of ["recent-operations", "all-operations", "payment-list"]) {
+      document.getElementById(id).replaceChildren(element("p", "empty-state", "Данные недоступны."));
+    }
+  } finally {
+    retry.disabled = false;
+  }
+}
+
+retry.addEventListener("click", loadBank);
+search.addEventListener("input", filterOperations);
+direction.addEventListener("change", filterOperations);
+accountDetails.addEventListener("click", () => {
+  const { account } = bankState;
+  showDetails("Реквизиты счёта", [
+    ["Владелец", account.owner],
+    ["Демо-счёт", account.reference],
+    ["Валюта", account.currency],
+  ]);
+});
+loadBank();
+
 const form = document.querySelector("#chat-form");
 const input = document.querySelector("#message");
 const submit = form.querySelector("button");
 const messages = document.querySelector("#messages");
 const status = document.querySelector("#chat-status");
+const prompts = [...document.querySelectorAll(".prompt")];
 
-function addMessage(author, text, fromUser = false) {
-  const item = document.createElement("li");
-  item.className = fromUser ? "message message-user" : "message";
-
-  const label = document.createElement("strong");
-  label.textContent = author;
-  const body = document.createElement("p");
-  body.textContent = text;
-
-  item.append(label, body);
+function addMessage(author, text, fromUser = false, steps = []) {
+  const item = element("li", fromUser ? "message message-user" : "message");
+  item.append(element("strong", "", author), element("p", "", text));
+  if (steps.length) {
+    const explanation = element("details");
+    const list = element("ol");
+    list.append(...steps.map((step) => element("li", "", step)));
+    explanation.append(element("summary", "", "Как получен ответ"), list);
+    item.append(explanation);
+  }
   messages.append(item);
   messages.scrollTop = messages.scrollHeight;
   return item;
 }
 
+for (const prompt of prompts) {
+  prompt.addEventListener("click", () => {
+    input.value = prompt.textContent.trim();
+    form.requestSubmit();
+  });
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submit.disabled) return;
-
   const message = input.value.trim();
   if (!message) {
     status.textContent = "Введите сообщение.";
@@ -34,7 +216,8 @@ form.addEventListener("submit", async (event) => {
   input.value = "";
   input.readOnly = true;
   submit.disabled = true;
-  status.textContent = "Ждём ответ сервера…";
+  for (const prompt of prompts) prompt.disabled = true;
+  status.textContent = "Ждём ответ…";
 
   try {
     const response = await fetch("/api/chat", {
@@ -44,9 +227,8 @@ form.addEventListener("submit", async (event) => {
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw new Error("Chat request failed");
-
     const result = await response.json();
-    addMessage("Помощник", result.reply);
+    addMessage("Помощник Линии 47", result.reply, false, result.steps);
     status.textContent = "";
   } catch {
     pendingMessage.remove();
@@ -55,6 +237,7 @@ form.addEventListener("submit", async (event) => {
   } finally {
     input.readOnly = false;
     submit.disabled = false;
-    input.focus();
+    for (const prompt of prompts) prompt.disabled = false;
+    if (!document.querySelector("#assistant").hidden) input.focus();
   }
 });
