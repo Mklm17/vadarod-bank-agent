@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 
 from audit import REQUEST, SESSION
-from assistant_data import MONTHS, PERIOD_MISSING, statement_period
+from assistant_data import MONTHS, PERIOD_MISSING, query_amount, statement_period
 from bank_mock import (
     BankUnavailable,
     PaymentError,
@@ -205,6 +205,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         clarification = ""
         if not reconciliation_query and context.reconciliation and (
             DOCUMENT.search(message)
+            or query_amount(message.casefold()) is not None
             or re.fullmatch(r"(?:это\s+)?(?:ооо\s+)?[\w«»\"-]+[.?!]?", message, re.IGNORECASE)
             and counterparty_in_message(message)
             or re.match(r"^(?:за|с|в)\s|^20\d{2}-", message.casefold())

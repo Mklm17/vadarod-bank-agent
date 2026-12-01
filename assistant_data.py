@@ -61,6 +61,19 @@ def _currency(query: str) -> str | None:
     return next((code for code, pattern in CURRENCIES.items() if re.search(pattern, query)), None)
 
 
+def query_amount(query: str) -> int | None:
+    match = re.search(
+        r"\b(?:на(?: сумму)?|суммой)\s+"
+        r"((?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[,.][0-9]{1,2})?)"
+        r"(?![0-9,.])\s*(?:byn|rub|eur|usd|руб\w*|евро|доллар\w*)?\b",
+        query,
+    )
+    if not match:
+        return None
+    whole, _, fraction = "".join(match[1].split()).replace(",", ".").partition(".")
+    return int(whole) * 100 + int(fraction.ljust(2, "0"))
+
+
 def _money(minor: int, currency: str) -> str:
     return format_amount(minor).replace("BYN", currency)
 
@@ -105,10 +118,13 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
     asks_requisites = "реквизит" in query
     asks_rates = bool(re.search(r"курс|котировк", query))
     asks_payments = bool(re.search(r"на подписи|черновик|отмен[её]н|провед[её]н|статус.*(?:плат|поруч|документ)|плат[её]ж.*№", query))
-    asks_operations = bool(re.search(r"выписк|операци|транзакц|движение по сч[её]ту|последние (?:списани|поступлен)", query))
+    asks_operations = bool(re.search(r"выписк|операци|транзакц|движение по сч[её]ту|последние списани|поступлен|зачислен", query))
     asks_directory = "контрагент" in query
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
     currency = _currency(query)
+    amount = query_amount(query)
+    if amount is not None and not asks_payments and re.search(r"плат[её]ж|перевод|списан", query):
+        asks_operations = True
     outgoing = bool(re.search(r"списан|потрат|расход|заплатил|затрат", query))
     incoming = bool(re.search(r"поступлен|поступил|зачислен", query))
     aggregate = "сколько" in query and (outgoing or incoming)
@@ -155,6 +171,7 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
             item for item in bank["payments"]
             if (not selected or item["status"] in selected)
             and (not number or int(item["id"]) == int(number[1]))
+            and (amount is None or item["amount_minor"] == amount)
         ]
         if overview:
             summary = Counter(item["status"] for item in payments)
@@ -188,6 +205,7 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
             rows.extend(
                 (item, account["currency"]) for item in operations
                 if (not matching or item["name"] == matching)
+                and (amount is None or abs(item["amount_minor"]) == amount)
                 and (not period or period[0].isoformat() <= item["date"] <= period[1].isoformat())
                 and (not categories or expense_kind(item["purpose"]) in categories)
                 and (not outgoing or incoming or item["amount_minor"] < 0)
@@ -198,6 +216,8 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
             steps.append(f"Взяты записи за период с {period[0]} по {period[1]} включительно.")
         if matching:
             steps.append("Операции отфильтрованы по контрагенту из справочника.")
+        if amount is not None:
+            steps.append("Проверено точное совпадение суммы операции.")
         if aggregate and rows:
             totals = Counter()
             for item, code in rows:

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 
 from audit import record
+from demo_history import demo_counterparties, generate_history
 
 ACCOUNT = {
     "label": "Расчётный счёт",
@@ -107,11 +108,27 @@ COUNTERPARTIES = {
     "модуль": {"name": "ООО «Модуль»", "reference": "DEMO-BYN-1765",
                "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики"},
 }
+COUNTERPARTIES.update(demo_counterparties())
 COUNTERPARTY_FORMS = {
     "принткому": "принтком", "принткома": "принтком",
     "кварталу": "квартал", "квартала": "квартал",
     "модулю": "модуль", "модуля": "модуль",
+    "демокурьеру": "демокурьер", "демокурьера": "демокурьер",
+    "демопринту": "демопринт", "демопринта": "демопринт",
+    "демотаре": "демотара", "демотары": "демотара",
+    "демолинии": "демолиния", "демолинию": "демолиния",
+    "демоскладу": "демосклад", "демосклада": "демосклад",
+    "демобумаге": "демобумага", "демобумаги": "демобумага",
+    "демосезону": "демосезон", "демосезона": "демосезон",
+    "демотиражу": "демотираж", "демотиража": "демотираж",
+    "демолисту": "демолист", "демолиста": "демолист",
 }
+
+_DEMO_PAYMENTS, _DEMO_OPERATIONS = generate_history(COUNTERPARTIES)
+PAYMENTS.extend(_DEMO_PAYMENTS)
+OPERATIONS.extend(_DEMO_OPERATIONS)
+PAYMENTS.sort(key=lambda item: item["date"], reverse=True)
+OPERATIONS.sort(key=lambda item: item["date"], reverse=True)
 
 
 class PaymentError(Exception):

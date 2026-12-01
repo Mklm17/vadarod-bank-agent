@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-from assistant_data import MONTHS, statement_period
+from assistant_data import MONTHS, query_amount, statement_period
 from audit import record
 from bank_mock import EXPENSE_RULES, counterparty_in_message, expense_kind, format_amount, get_bank_state
 from openrouter_intent import assess_payment_evidence
@@ -54,12 +54,17 @@ def _search(bank: dict, query: str, clarification: str) -> list[Evidence]:
     if invoice:
         categories.discard("Оплата по счетам")
     date_filter = statement_period(clarification) or statement_period(query)
+    amount = query_amount(clarification)
+    if amount is None:
+        amount = query_amount(query)
     billing_month = MONTH_WORD.search(query)
     if not date_filter and billing_month:
         date_filter = statement_period("за " + billing_month.group())
 
     def matches(item: dict) -> bool:
         if alias and alias not in item["name"].casefold():
+            return False
+        if amount is not None and abs(item["amount_minor"]) != amount:
             return False
         if categories and expense_kind(item["purpose"]) not in categories:
             return False
@@ -120,7 +125,7 @@ def reconcile_payment(query: str, clarification: str = "") -> tuple[str, list[st
     if len(candidates) != 1:
         record("assistant.reconcile", result="ambiguous")
         choices = "\n".join(f"• {_describe(item)}" for item in candidates[:4])
-        return "Подходит несколько платежей. Какой проверить? Укажите дату или номер поручения.\n\n" + choices, steps, True
+        return "Подходит несколько платежей. Какой проверить? Укажите дату, сумму или номер поручения.\n\n" + choices, steps, True
 
     item = candidates[0]
     verified = _conclusion(item)
