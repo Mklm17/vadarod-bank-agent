@@ -1,8 +1,11 @@
 """Распознавание намерения по ограниченному словарю без отправки реквизитов."""
 
+import hmac
 import json
 import os
 import re
+import secrets
+from contextvars import ContextVar
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -13,6 +16,7 @@ load_dotenv()
 
 MODEL = "qwen/qwen3-30b-a3b-instruct-2507"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+MODEL_STATUS: ContextVar[str] = ContextVar("model_status", default="not_configured")
 INTENTS = (
     "balance", "rent_expenses", "balance_and_rent", "expenses", "statement",
     "find_payment", "prepare_payment", "accounts", "operations", "payment_status",
@@ -157,6 +161,46 @@ def phrase_answer(message: str, topic: str, facts: str) -> str:
     return answer.replace(marker, facts).strip()
 
 
+def assess_payment_evidence(document: dict | None, debit: dict | None) -> str | None:
+    if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+        return None
+    salt = secrets.token_bytes(32)
+
+    def tag(field: str, value: str) -> str:
+        return hmac.digest(salt, f"{field}\0{value}".encode("utf-8"), "sha256").hex()[:32]
+
+    evidence = []
+    for source, row in (("document", document), ("ledger_debit", debit)):
+        if row is None:
+            continue
+        document_id = row.get("id") if source == "document" else row.get("payment_id")
+        evidence.append({
+            "source": source,
+            "state": row["status"] if source == "document" else "posted",
+            "document_tag": tag("document", str(document_id)) if document_id else None,
+            "recipient_tag": tag("recipient", row["name"].casefold().strip()),
+            "amount_tag": tag("amount", str(abs(row["amount_minor"]))),
+            "purpose_tag": tag("purpose", " ".join(row["purpose"].casefold().split())),
+            "date_tag": tag("date", row["date"]),
+        })
+
+    conclusions = ("settled", "awaiting", "draft", "cancelled", "document_only", "conflict")
+    result = _complete(
+        "Сопоставь обезличенные доказательства. Списанию в выписке соответствует settled, "
+        "если поручение отсутствует или completed и его document_tag, recipient_tag, amount_tag и "
+        "purpose_tag совпадают. Если есть обе записи и статус или эти метки расходятся, верни conflict. "
+        "Если есть только поручение, верни его состояние awaiting/draft/cancelled либо document_only "
+        "для completed. Хэши сравнивай только на равенство.",
+        json.dumps(evidence, ensure_ascii=True),
+        "bank_payment_evidence",
+        {"conclusion": {"type": "string", "enum": conclusions}},
+        64,
+        0,
+    )
+    conclusion = result.get("conclusion") if result else None
+    return conclusion if conclusion in conclusions else None
+
+
 def _complete(
     system: str, prompt: str, schema: str, properties: dict, max_tokens: int, temperature: float
 ) -> dict | None:
@@ -197,6 +241,15 @@ def _complete(
         with urlopen(request, timeout=5) as response:
             completion = json.load(response)
         result = json.loads(completion["choices"][0]["message"]["content"])
-        return result if isinstance(result, dict) else None
+        if isinstance(result, dict):
+            MODEL_STATUS.set("responded")
+            return result
     except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-        return None
+        pass
+    if MODEL_STATUS.get() != "responded":
+        MODEL_STATUS.set("unavailable")
+    return None
+
+
+def begin_model_request() -> None:
+    MODEL_STATUS.set("local" if os.environ.get("OPENROUTER_API_KEY", "").strip() else "not_configured")

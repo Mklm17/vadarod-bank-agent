@@ -78,7 +78,7 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
     counterparty = find_counterparty(match["recipient"])
     if counterparty is None:
-        return ("Получатель не найден. В демобанке доступны Принтком, Квартал и Модуль.",
+        return ("Получатель не найден. Проверьте название или УНП в справочнике демобанка.",
                 ["В справочнике демобанка нет точного совпадения."], None)
 
     whole, _, fraction = "".join(match["amount"].split()).replace(",", ".").partition(".")
@@ -89,10 +89,6 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
 
 EXPENSE_WORDS = ("расход", "потрат", "трат", "ушло", "списал", "платил", "обошл", "затрат")
-STATEMENT_WORDS = (
-    "выписк", "все операции", "все транзакции", "операции по счёту", "операции по счету",
-    "движение по счёту", "движение по счету", "покажи операции", "список операций",
-)
 
 
 def _operations_word(count: int) -> str:

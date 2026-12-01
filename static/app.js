@@ -870,6 +870,16 @@ form.addEventListener("submit", async (event) => {
     const reply = addMessage("Помощник", result.reply, false, result.steps);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
     appendSources(reply, result.sources ?? []);
+    const modelLabels = {
+      responded: "OpenRouter ответил",
+      local: "Локальный ответ",
+      unavailable: "OpenRouter недоступен · локальный ответ",
+      not_configured: "OpenRouter не настроен · локальный ответ",
+    };
+    if (modelLabels[result.openrouter_status]) {
+      reply.append(element("p", "chat-engine", modelLabels[result.openrouter_status]));
+      messages.scrollTop = messages.scrollHeight;
+    }
     status.textContent = "";
   } catch (error) {
     pendingMessage.remove();
