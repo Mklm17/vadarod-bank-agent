@@ -13,6 +13,33 @@ ACCOUNT = {
     "balance_minor": 1248060,
 }
 
+OTHER_ACCOUNTS = (
+    {"label": "Расчётный счёт", "owner": ACCOUNT["owner"], "reference": "DEMO-RUB-4813",
+     "currency": "RUB", "balance_minor": 300000},
+    {"label": "Расчётный счёт", "owner": ACCOUNT["owner"], "reference": "DEMO-EUR-4814",
+     "currency": "EUR", "balance_minor": 200000},
+    {"label": "Карточный счёт", "owner": ACCOUNT["owner"], "reference": "DEMO-BYN-4815",
+     "currency": "BYN", "balance_minor": 30000},
+)
+
+DEMO_RATES = (
+    {"currency": "USD", "units": 1, "buy": "2,8500", "sell": "2,9100"},
+    {"currency": "EUR", "units": 1, "buy": "3,3100", "sell": "3,3900"},
+    {"currency": "RUB", "units": 100, "buy": "3,5000", "sell": "3,6200"},
+)
+
+OTHER_OPERATIONS = {
+    "DEMO-RUB-4813": (
+        {"date": "2026-11-28", "name": "ООО «Модуль»", "purpose": "Оплата тиража",
+         "category": "Выручка", "amount_minor": 300000},
+    ),
+    "DEMO-EUR-4814": (
+        {"date": "2026-11-27", "name": "ООО «Модуль»", "purpose": "Оплата заказа",
+         "category": "Выручка", "amount_minor": 200000},
+    ),
+    "DEMO-BYN-4815": (),
+}
+
 OPERATIONS = [
     {"date": "2026-11-30", "name": "ООО «Модуль»", "purpose": "Оплата по счёту № 31",
      "category": "Выручка", "amount_minor": 280000},
@@ -59,8 +86,12 @@ def get_bank_state() -> dict:
     with LOCK:
         return {
             "account": ACCOUNT.copy(),
+            "accounts": [item.copy() for item in (ACCOUNT, *OTHER_ACCOUNTS)],
             "operations": [item.copy() for item in OPERATIONS],
+            "other_operations": {key: [item.copy() for item in entries] for key, entries in OTHER_OPERATIONS.items()},
+            "currency_rates": [item.copy() for item in DEMO_RATES],
             "payments": [item.copy() for item in PAYMENTS],
+            "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
         }
 
 
@@ -96,14 +127,14 @@ def find_latest_outgoing(counterparty: dict) -> dict | None:
         return operation.copy() if operation else None
 
 
-def _insert_draft(fields: dict) -> dict:
+def _insert_draft(fields: dict, status: str = "awaiting") -> dict:
     draft = {
         **fields,
         "id": f"{max(int(payment['id']) for payment in PAYMENTS) + 1:03}",
         "date": _bank_date(),
-        "status": "awaiting",
+        "status": status,
     }
-    record("payment.draft", result="awaiting", payment_id=draft["id"], amount_minor=draft["amount_minor"])
+    record("payment.draft", result=status, payment_id=draft["id"], amount_minor=draft["amount_minor"])
     PAYMENTS.insert(0, draft)
     return draft.copy()
 
@@ -114,20 +145,59 @@ def _check_funds(amount: int) -> None:
         raise PaymentError(409, f"На счёте доступно {format_amount(ACCOUNT['balance_minor'])}.")
 
 
-def create_payment_draft(counterparty: dict, amount: int, purpose: str) -> tuple[dict, list[str]]:
+def _validate_payment(amount: int, purpose: str) -> None:
     if amount <= 0 or not 1 <= len(purpose) <= 140:
         raise PaymentError(422, "Укажите положительную сумму и назначение до 140 символов.")
+
+
+def verify_payment(amount: int, purpose: str) -> None:
+    _validate_payment(amount, purpose)
     with LOCK:
         _check_funds(amount)
-        steps = [f"Проверен остаток счёта: {format_amount(ACCOUNT['balance_minor'])}."]
+
+
+def _send_to_signature(payment: dict) -> None:
+    record("payment.sign_queue", result="awaiting", payment_id=payment["id"])
+    payment["status"] = "awaiting"
+
+
+def create_payment_draft(
+    counterparty: dict, amount: int, purpose: str, *, awaiting: bool = True
+) -> tuple[dict, list[str]]:
+    _validate_payment(amount, purpose)
+    with LOCK:
+        steps = []
+        if awaiting:
+            _check_funds(amount)
+            steps.append(f"Проверен остаток счёта: {format_amount(ACCOUNT['balance_minor'])}.")
         for payment in PAYMENTS:
-            if (payment["status"] == "awaiting" and payment["reference"] == counterparty["reference"]
-                and payment["amount_minor"] == amount and payment["purpose"].casefold() == purpose.casefold()):
-                steps.append("Найден совпадающий черновик, ожидающий подтверждения.")
+            same_recipient = all(payment[key] == counterparty[key] for key in ("name", "reference", "unp", "bic"))
+            if (
+                payment["status"] in ("awaiting", "draft")
+                and same_recipient
+                and payment["amount_minor"] == amount
+                and payment["purpose"].casefold() == purpose.casefold()
+            ):
+                if awaiting and payment["status"] == "draft":
+                    _send_to_signature(payment)
+                steps.append("Найдено совпадающее поручение.")
                 return payment.copy(), steps
-        draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose})
-        steps.append(f"Создан черновик № {draft['id']}. Он ждёт подтверждения.")
+        stage = "awaiting" if awaiting else "draft"
+        draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose}, stage)
+        steps.append(f"Создан черновик № {draft['id']}.")
         return draft, steps
+
+
+def submit_payment(payment_id: str) -> dict:
+    with LOCK:
+        payment = _find_payment(payment_id)
+        if payment["status"] == "awaiting":
+            return payment.copy()
+        if payment["status"] != "draft":
+            raise PaymentError(409, "На подпись можно отправить только черновик.")
+        _check_funds(payment["amount_minor"])
+        _send_to_signature(payment)
+        return payment.copy()
 
 
 def repeat_payment(payment_id: str) -> dict:

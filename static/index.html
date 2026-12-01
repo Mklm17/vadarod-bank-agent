@@ -56,8 +56,10 @@
 
         <section id="overview" class="view" aria-labelledby="overview-title">
           <header class="page-heading">
-            <h1 id="overview-title" tabindex="-1">Главная</h1>
-            <p>Счёт и последние операции вашего бизнеса</p>
+            <div class="page-heading-row">
+              <div><h1 id="overview-title" tabindex="-1">Деньги и события</h1><p>Счёт и последние операции вашего бизнеса</p></div>
+              <button type="button" class="button primary" data-new-payment disabled>Создать документ</button>
+            </div>
           </header>
           <div class="overview-grid">
             <div class="account-card">
@@ -84,6 +86,22 @@
               </a>
             </div>
           </div>
+          <div class="panel ledger account-overview">
+            <header class="panel-heading">
+              <h2>Счета</h2>
+              <div class="details-actions">
+                <label class="sr-only" for="account-currency">Валюта счета</label>
+                <select id="account-currency">
+                  <option value="all">Все валюты</option>
+                  <option value="BYN">BYN</option>
+                  <option value="RUB">RUB</option>
+                  <option value="EUR">EUR</option>
+                </select>
+                <button type="button" class="button secondary" id="open-rates" disabled>Курсы валют</button>
+              </div>
+            </header>
+            <div class="ledger-list" id="bank-accounts"><p class="empty-state">Загружаем счета…</p></div>
+          </div>
           <section class="panel ledger" aria-labelledby="recent-title">
             <header class="panel-heading">
               <h2 id="recent-title">Последние операции</h2>
@@ -102,6 +120,7 @@
           </header>
           <div class="panel ledger">
             <div class="filters">
+              <label>Счёт <select id="statement-account"></select></label>
               <label class="search-field">
                 <span>Поиск по выписке</span>
                 <span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="operation-search" type="search" placeholder="Контрагент, категория или назначение" autocomplete="off"></span>
@@ -114,6 +133,11 @@
                 </select>
               </label>
             </div>
+            <div class="filters">
+              <label>С даты <input id="operation-from" type="date"></label>
+              <label>По дату <input id="operation-to" type="date"></label>
+              <button type="button" class="button secondary" id="export-statement" disabled>Скачать CSV</button>
+            </div>
             <div class="ledger-list" id="all-operations" aria-live="polite">
               <p class="empty-state">Загружаем операции…</p>
             </div>
@@ -121,12 +145,25 @@
         </section>
 
         <section id="payments" class="view" aria-labelledby="payments-title" hidden>
-          <header class="page-heading">
-            <h1 id="payments-title" tabindex="-1">Платежи</h1>
-            <p>Платёжные поручения и их статусы</p>
+          <header class="page-heading page-heading-row">
+            <div><h1 id="payments-title" tabindex="-1">Платежи</h1><p>Платёжные поручения и их статусы</p></div>
+            <button type="button" class="button primary" data-new-payment disabled>Создать документ</button>
           </header>
-          <div class="panel payment-list" id="payment-list">
-            <p class="empty-state">Загружаем платежи…</p>
+          <div class="panel">
+            <div class="filters">
+              <label>Статус
+                <select id="payment-filter">
+                  <option value="all">Все документы</option>
+                  <option value="draft">Черновики</option>
+                  <option value="awaiting">На подписи</option>
+                  <option value="completed">Проведённые</option>
+                  <option value="cancelled">Отменённые</option>
+                </select>
+              </label>
+            </div>
+            <div class="payment-list" id="payment-list">
+              <p class="empty-state">Загружаем платежи…</p>
+            </div>
           </div>
         </section>
 
@@ -165,6 +202,53 @@
         </section>
       </main>
     </div>
+
+    <dialog id="currency-rates" aria-labelledby="rates-title">
+      <h2 id="rates-title">Курсы валют</h2>
+      <p class="details-status">Демонстрационные курсы в BYN</p>
+      <table class="rate-table">
+        <thead><tr><th scope="col">Валюта</th><th scope="col">Покупка</th><th scope="col">Продажа</th></tr></thead>
+        <tbody id="rate-rows"></tbody>
+      </table>
+      <form method="dialog"><button class="button secondary">Закрыть</button></form>
+    </dialog>
+
+    <dialog class="new-document" id="new-document" aria-labelledby="document-title">
+      <header class="page-heading-row">
+        <h2 id="document-title">Платёжное поручение (BYN) внутри РБ</h2>
+        <form method="dialog"><button class="button secondary" id="close-document">Закрыть</button></form>
+      </header>
+      <form class="document-form" id="document-form">
+        <fieldset>
+          <legend>Получатель</legend>
+          <label>Способ заполнения
+            <select id="recipient-mode">
+              <option value="directory">Из справочника</option>
+              <option value="manual">Ввести вручную</option>
+            </select>
+          </label>
+          <label id="directory-fields">Контрагент <select id="document-recipient" name="recipient" required></select></label>
+          <div class="recipient-grid" id="manual-fields" hidden>
+            <label>Наименование <input name="name" maxlength="80" autocomplete="off"></label>
+            <label>УНП <input name="unp" pattern="DEMO-UNP-[0-9]{3,9}" placeholder="DEMO-UNP-004" autocomplete="off"></label>
+            <label>Счёт получателя <input name="reference" pattern="DEMO-BYN-[0-9]{4,12}" placeholder="DEMO-BYN-4444" autocomplete="off"></label>
+            <label>БИК <input name="bic" pattern="DEMO-[A-Z0-9]{3,12}" placeholder="DEMO-BIC" autocomplete="off"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Плательщик</legend>
+          <p id="document-account"></p>
+          <label>Сумма, BYN <input id="document-amount" name="amount" inputmode="decimal" maxlength="12" required placeholder="0,00" autocomplete="off"></label>
+          <label>Назначение платежа <textarea name="purpose" maxlength="140" rows="3" required></textarea></label>
+        </fieldset>
+        <p class="details-status" id="document-status" role="status"></p>
+        <div class="details-actions">
+          <button type="submit" class="button secondary" value="draft">Сохранить как черновик</button>
+          <button type="submit" class="button secondary" value="check">Проверить</button>
+          <button type="submit" class="button primary" value="awaiting">На подпись</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="details" aria-labelledby="details-title">
       <h2 id="details-title">Реквизиты счёта</h2>
