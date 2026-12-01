@@ -15,7 +15,8 @@ MODEL = "qwen/qwen3-30b-a3b-instruct-2507"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 INTENTS = (
     "balance", "rent_expenses", "balance_and_rent", "expenses", "statement",
-    "find_payment", "prepare_payment", "unknown",
+    "find_payment", "prepare_payment", "accounts", "operations", "payment_status",
+    "counterparties", "currency_rates", "unknown",
 )
 
 # В запрос попадают только эти фиксированные слова. Исходные фрагменты не подставляются.
@@ -28,13 +29,16 @@ SIGNALS = {
     "печать": ("печат", "типограф", "полиграф"),
     "упаковка": ("упаковк",),
     "расходы": ("расход", "потрат", "трата", "трат", "ушло", "списал", "платил", "обошл", "затрат"),
-    "выписка": ("выписк", "операци", "транзакц", "движен"),
+    "выписка": ("выписк", "операци", "транзакц", "движен", "истори"),
     "платёж": ("платёж", "платеж", "оплат", "поручен"),
     "последний": ("последн", "недавн", "крайн"),
     "найти": ("найд", "поиск", "искать", "покаж", "посмотр", "подска", "провер"),
     "подготовить": ("подготов", "сформир", "состав", "созда", "оформ", "сдела", "черновик"),
     "перевести": ("перевед", "перевес", "перевод", "отправ"),
     "повторить": ("повтор", "ещё", "еще"),
+    "статус": ("статус", "подписи", "отменён", "проведён"),
+    "контрагент": ("контрагент", "поставщик", "получател"),
+    "курс валют": ("курс", "котировк", "валют"),
     "сколько": ("сколько", "какой", "какая", "какие", "насколько", "хват"),
     "нет": ("не", "нет"),
 }
@@ -43,35 +47,12 @@ SYSTEM_PROMPT = (
     "Фрагменты заменены маркером [...]. Выбери один intent: balance (остаток), "
     "rent_expenses (расходы на аренду), balance_and_rent (оба), expenses (расходы "
     "по категории: доставка, печать, упаковка, оплата по счетам), statement (все "
-    "операции выписки), find_payment (найти платёж), prepare_payment (создать или "
-    "повторить платёж), unknown (неясный, неподдерживаемый запрос или отказ). "
+    "операции выписки), find_payment (найти последний платёж конкретному контрагенту), "
+    "prepare_payment (черновик), accounts (список счетов), operations (выписка), "
+    "payment_status (статусы документов), counterparties (справочник), "
+    "currency_rates (курсы), unknown (неясный, неподдерживаемый запрос или отказ). "
     "Не решай задачу, верни только intent."
 )
-
-# В запрос попадают только эти фиксированные слова. Исходные фрагменты не подставляются.
-SIGNALS = {
-    "баланс": ("баланс", "остат", "доступн", "налич", "остал"),
-    "деньги": ("деньг", "денег", "средств"),
-    "счёт": ("счёт", "счет", "расчёт", "расчет"),
-    "аренда": ("аренд", "помещен", "офис"),
-    "расходы": ("расход", "потрат", "трата", "трат", "ушло", "списал", "платил", "обошл"),
-    "платёж": ("платёж", "платеж", "оплат", "поручен", "операци", "транзакц"),
-    "последний": ("последн", "недавн", "крайн"),
-    "найти": ("найд", "поиск", "искать", "покаж", "посмотр", "подска", "провер"),
-    "подготовить": ("подготов", "сформир", "состав", "созда", "оформ", "сдела", "черновик"),
-    "перевести": ("перевед", "перевес", "перевод", "отправ"),
-    "повторить": ("повтор", "ещё", "еще"),
-    "сколько": ("сколько", "какой", "какая", "какие", "насколько", "хват"),
-    "нет": ("не", "нет"),
-}
-SYSTEM_PROMPT = (
-    "Классифицируй запрос предпринимателя по обезличенным смысловым меткам. "
-    "Фрагменты заменены маркером […]. Выбери один intent: balance (остаток), "
-    "rent_expenses (расходы на аренду), balance_and_rent (оба), find_payment "
-    "(найти платёж), prepare_payment (создать или повторить платёж), unknown "
-    "(неясный, неподдерживаемый запрос или отказ). Не решай задачу, верни только intent."
-)
-
 
 def _intent_prompt(message: str) -> str:
     labels = []
@@ -89,28 +70,68 @@ def _intent_prompt(message: str) -> str:
 
 
 def classify_intent(message: str) -> str | None:
-    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    prompt = _intent_prompt(message) if key else ""
+    prompt = _intent_prompt(message)
     if not prompt:
         return None
+    result = _complete(
+        SYSTEM_PROMPT, prompt, "bank_intent",
+        {"intent": {"type": "string", "enum": INTENTS}}, 64, 0,
+    )
+    intent = result.get("intent") if result else None
+    return intent if intent in INTENTS else None
 
+
+def phrase_answer(message: str, topic: str, facts: str) -> str:
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        return facts
+    marker = "[[ФАКТЫ]]"
+    result = _complete(
+        "Напиши живой короткий ответ банковского помощника по обезличенной теме. "
+        "Вставь ровно один раз маркер [[ФАКТЫ]] на отдельной строке; там появятся факты демобанка. "
+        "Добавь уместное вступление или короткое уточнение, не пересказывай маркер. "
+        "Не добавляй суммы, имена, даты, обещания, статусы и другие факты. "
+        "Не утверждай, что какие-либо платежи выполнены. Максимум два коротких предложения вокруг маркера.",
+        f"Тема: {topic}. Признаки вопроса: {_intent_prompt(message) or '[…]'}.",
+        "bank_wording", {"answer": {"type": "string"}}, 128, 0.4,
+    )
+    answer = result.get("answer") if result else None
+    if not isinstance(answer, str) or answer.count(marker) != 1 or len(answer) > 400:
+        return facts
+    surrounding = answer.replace(marker, "").strip()
+    if not surrounding or re.search(r"\d|[<>\[\]{}]|https?://", surrounding):
+        return facts
+    if re.search(
+        r"выполнен|провед[её]н|отправлен|успешно|перев[её]ден|"
+        r"списан[ыо]|хват[аи]|достаточ|недост|отклон[её]н|блокир|одобрен",
+        surrounding.casefold(),
+    ):
+        return facts
+    return answer.replace(marker, facts).strip()
+
+
+def _complete(
+    system: str, prompt: str, schema: str, properties: dict, max_tokens: int, temperature: float
+) -> dict | None:
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        return None
     payload = {
         "model": os.environ.get("OPENROUTER_MODEL", "").strip() or MODEL,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0,
-        "max_tokens": 64,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
         "response_format": {
             "type": "json_schema",
             "json_schema": {
-                "name": "bank_intent",
+                "name": schema,
                 "strict": True,
                 "schema": {
                     "type": "object",
-                    "properties": {"intent": {"type": "string", "enum": INTENTS}},
-                    "required": ["intent"],
+                    "properties": properties,
+                    "required": list(properties),
                     "additionalProperties": False,
                 },
             },
@@ -128,7 +149,6 @@ def classify_intent(message: str) -> str | None:
         with urlopen(request, timeout=5) as response:
             completion = json.load(response)
         result = json.loads(completion["choices"][0]["message"]["content"])
-        intent = result["intent"]
-        return intent if intent in INTENTS else None
+        return result if isinstance(result, dict) else None
     except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
         return None
