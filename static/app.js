@@ -10,6 +10,9 @@ const accountDetails = document.querySelector("#account-details");
 const dialog = document.querySelector("#details");
 const detailsTitle = document.querySelector("#details-title");
 const detailsList = document.querySelector("#details-list");
+const detailsStatus = document.querySelector("#details-status");
+const paymentAction = document.querySelector("#payment-action");
+const closeDetails = document.querySelector("#close-details");
 const statusNames = { awaiting: "Ожидает подтверждения", completed: "Проведён" };
 let bankState;
 
@@ -63,7 +66,10 @@ function showDetails(title, fields) {
   for (const [label, value] of fields) {
     detailsList.append(element("dt", "", label), element("dd", "", value));
   }
-  dialog.showModal();
+  detailsStatus.textContent = "";
+  paymentAction.hidden = true;
+  paymentAction.onclick = null;
+  if (!dialog.open) dialog.showModal();
 }
 
 function operationRow(operation) {
@@ -114,18 +120,60 @@ function renderPayment(payment) {
   const open = element("button", "button secondary", "Детали");
   open.type = "button";
   open.setAttribute("aria-label", "Детали поручения № " + payment.id);
-  open.addEventListener("click", () => {
-    showDetails("Платёжное поручение № " + payment.id, [
-      ["Статус", statusNames[payment.status]],
-      ["Счёт списания", bankState.account.reference],
-      ["Получатель", payment.name],
-      ["Счёт получателя", payment.reference],
-      ["Сумма", amount],
-      ["Назначение", payment.purpose],
-    ]);
-  });
+  open.addEventListener("click", () => showPayment(payment));
   row.append(marker, description, element("strong", "row-amount", amount), open);
   return row;
+}
+
+function showPayment(payment, notice = "") {
+  const { account } = bankState;
+  showDetails("Платёжное поручение № " + payment.id, [
+    ["Статус", statusNames[payment.status]],
+    ["Счёт списания", account.reference],
+    ["Получатель", payment.name],
+    ["Счёт получателя", payment.reference],
+    ["Сумма", formatAmount(payment.amount_minor) + " " + account.currency],
+    ["Назначение", payment.purpose],
+  ]);
+  const awaiting = payment.status === "awaiting";
+  detailsStatus.textContent = notice || (awaiting ? "Операция изменит только демобаланс." : "");
+  paymentAction.hidden = false;
+  paymentAction.textContent = awaiting ? "Подтвердить демоплатёж" : "Повторить платёж";
+  paymentAction.onclick = () => updatePayment(payment.id, awaiting ? "confirm" : "repeat");
+}
+
+dialog.addEventListener("cancel", (event) => {
+  if (closeDetails.disabled) event.preventDefault();
+});
+
+async function updatePayment(id, action) {
+  paymentAction.disabled = true;
+  closeDetails.disabled = true;
+  detailsStatus.textContent = "Обновляем поручение…";
+
+  try {
+    const response = await fetch("/api/payments/" + encodeURIComponent(id) + "/" + action, {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
+    });
+    const payment = await response.json();
+    if (!response.ok) {
+      detailsStatus.textContent = payment.detail || "Не удалось обновить поручение.";
+      return;
+    }
+
+    await loadBank();
+    const notice = action === "repeat"
+      ? "Черновик готов. Проверьте сумму и реквизиты перед подтверждением."
+      : "Демоплатёж проведён.";
+    showPayment(payment, notice);
+  } catch {
+    detailsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
+  } finally {
+    paymentAction.disabled = false;
+    closeDetails.disabled = false;
+    closeDetails.focus();
+  }
 }
 
 async function loadBank() {

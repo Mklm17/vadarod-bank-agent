@@ -1,11 +1,11 @@
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from bank_mock import get_bank_state
+from bank_mock import PaymentError, confirm_payment, get_bank_state, repeat_payment
 from llm import reply_to
 
 app = FastAPI(title="VADAROD Bank Agent")
@@ -25,6 +25,22 @@ class ChatResponse(BaseModel):
 @app.get("/api/bank")
 def bank() -> dict:
     return get_bank_state()
+
+
+@app.post("/api/payments/{payment_id}/repeat")
+def repeat(payment_id: str) -> dict:
+    try:
+        return repeat_payment(payment_id)
+    except PaymentError as error:
+        raise HTTPException(error.status_code, str(error)) from error
+
+
+@app.post("/api/payments/{payment_id}/confirm")
+def confirm(payment_id: str) -> dict:
+    try:
+        return confirm_payment(payment_id)
+    except PaymentError as error:
+        raise HTTPException(error.status_code, str(error)) from error
 
 
 @app.post("/api/chat")

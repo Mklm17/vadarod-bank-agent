@@ -1,6 +1,6 @@
 """Локальные сценарии чата на вымышленных данных."""
 
-from bank_mock import ACCOUNT, OPERATIONS, format_amount
+from bank_mock import format_amount, get_bank_state
 
 
 def reply_to(message: str) -> tuple[str, list[str]]:
@@ -17,11 +17,12 @@ def reply_to(message: str) -> tuple[str, list[str]]:
 
     replies = []
     steps = []
+    bank = get_bank_state()
     if asks_balance:
-        replies.append(f"На расчётном счёте доступно {format_amount(ACCOUNT['balance_minor'])}.")
+        replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
         steps.append("Получен доступный остаток расчётного счёта из демобанка.")
     if asks_rent:
-        rent = [item for item in OPERATIONS if item["category"] == "Аренда"]
+        rent = [item for item in bank["operations"] if item["category"] == "Аренда"]
         total = sum(-item["amount_minor"] for item in rent)
         replies.append(f"Расходы на аренду по демовыписке — {format_amount(total)}.")
         steps.append("Просмотрена демовыписка и просуммированы списания в категории «Аренда».")

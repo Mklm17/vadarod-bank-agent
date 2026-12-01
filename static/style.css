@@ -159,6 +159,9 @@ dialog::backdrop { background: #20244575; }
 .details-list { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 2fr); gap: 8px 14px; margin: 16px 0; }
 .details-list dt { color: var(--muted); font-size: .88rem; }
 .details-list dd { margin: 0; overflow-wrap: anywhere; font-size: .91rem; }
+.details-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.details-status { margin-bottom: 12px; color: var(--muted); font-size: .85rem; }
+.details-status:empty { display: none; }
 
 @media (max-width: 1080px) {
   .sidebar { width: 191px; }

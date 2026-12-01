@@ -163,7 +163,11 @@
     <dialog id="details" aria-labelledby="details-title">
       <h2 id="details-title">Реквизиты счёта</h2>
       <dl class="details-list" id="details-list"></dl>
-      <form method="dialog"><button class="button secondary" autofocus>Закрыть</button></form>
+      <p class="details-status" id="details-status" role="status"></p>
+      <form method="dialog" class="details-actions">
+        <button type="button" class="button primary" id="payment-action" hidden></button>
+        <button class="button secondary" id="close-details" autofocus>Закрыть</button>
+      </form>
     </dialog>
   </body>
 </html>
