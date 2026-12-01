@@ -1,4 +1,4 @@
-"""Распознавание намерения по ограниченному словарю без отправки реквизитов."""
+"""Выбор банковского инструмента по обезличенному запросу."""
 
 import hmac
 import json
@@ -11,17 +11,55 @@ from urllib.request import Request, urlopen
 
 from dotenv import load_dotenv
 
+from assistant_data import MONTHS, OPERATION_QUESTION, query_amount
+from bank_mock import COUNTERPARTIES, COUNTERPARTY_FORMS
+
 load_dotenv()
 
 
 MODEL = "qwen/qwen3-30b-a3b-instruct-2507"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 MODEL_STATUS: ContextVar[str] = ContextVar("model_status", default="not_configured")
-INTENTS = (
-    "balance", "rent_expenses", "balance_and_rent", "expenses", "statement",
-    "find_payment", "prepare_payment", "accounts", "operations", "payment_status",
-    "counterparties", "currency_rates", "unknown",
-)
+TOOL_DESCRIPTIONS = {
+    "balance": "Посмотреть доступный остаток.",
+    "balance_and_rent": "Показать остаток и расходы на аренду.",
+    "expenses": "Посчитать расходы или показать их разбивку по категориям.",
+    "statement": "Показать список операций за период, по контрагенту или виду операции.",
+    "find_payment": "Найти самый последний платёж указанному контрагенту.",
+    "prepare_payment": "Начать подготовку поручения и уточнить недостающие поля. Инструмент не проводит платёж.",
+    "accounts": "Показать счета и их реквизиты.",
+    "payment_status": "Найти платёжные поручения по номеру или состоянию.",
+    "counterparties": "Посмотреть справочник или реквизиты контрагента.",
+    "currency_rates": "Посмотреть курсы валют.",
+    "summary": "Посчитать поступления, списания и чистый поток за период.",
+    "operation_lookup": "Найти конкретное списание или поступление по точной сумме и узнать его назначение или участника.",
+    "clarify": "Запросить уточнение, если намерение неясно или относится к другой теме.",
+}
+TOOLS = [
+    {"type": "function", "function": {
+        "name": name, "description": description,
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    }}
+    for name, description in TOOL_DESCRIPTIONS.items()
+]
+
+# Только общеупотребительные слова, необходимые для сохранения структуры вопроса.
+PUBLIC_WORDS = frozenset("""
+    я мы мне нам мой моя мои моим моих у по на за с в из к от о об до для без и или а но не нет
+    что чего кто кому кого куда откуда как какой какая какие сколько где когда чем
+    хочу нужно надо можно можешь можете покажи посмотри проверь посчитай выясни найди
+    объясни скажи подскажи собери сделай подготовь переведи перечисли отправь сравни
+    заплатил заплатила потратил потратила списали оплатил оплатила поступило пришло пришли
+    ушло двигаются двигались двигалось превысили было были есть всего вместе отдельно
+    баланс остаток денег деньги средств средства выручка выручки поступления поступило
+    списание списания расход расходы расходов затраты траты по сумме сумма назначение
+    платеж платежа платёж платежи банк счета счёта счёту счету выписка выписке выписку
+    реквизиты контрагент контрагента получатель получателю получателя поставщик
+    статус подписи проведен проведён подтвержден подтверждён черновик поручение
+    перевод перевода последний последние период месяца месяц квартал день дату даты
+    итоги сводку сводка отчет отчёт обороты оборот оборотов движения движение денежный поток
+    больше меньше между разница различались выросли упали
+""".split())
 
 # В запрос попадают только эти фиксированные слова. Исходные фрагменты не подставляются.
 SIGNALS = {
@@ -33,6 +71,9 @@ SIGNALS = {
     "печать": ("печат", "типограф", "полиграф"),
     "упаковка": ("упаковк",),
     "расходы": ("расход", "потрат", "трата", "трат", "ушло", "списал", "платил", "обошл", "затрат"),
+    "движение денег": ("движен", "двигал", "поток", "денежн"),
+    "итоги": ("сводк", "итог", "отчёт", "отчет", "оборот"),
+    "поступления": ("поступ", "зачисл", "пришл"),
     "выписка": ("выписк", "операци", "транзакц", "движен", "истори"),
     "платёж": ("платёж", "платеж", "оплат", "поручен"),
     "последний": ("последн", "недавн", "крайн"),
@@ -47,70 +88,67 @@ SIGNALS = {
     "нет": ("не", "нет"),
 }
 SYSTEM_PROMPT = (
-    "Классифицируй запрос предпринимателя по обезличенным смысловым меткам. "
-    "Фрагменты заменены маркером [...]. Выбери один intent: balance (остаток), "
-    "rent_expenses (расходы на аренду), balance_and_rent (оба), expenses (расходы "
-    "по категории: доставка, печать, упаковка, оплата по счетам), statement (все "
-    "операции выписки), find_payment (найти последний платёж конкретному контрагенту), "
-    "prepare_payment (черновик), accounts (список счетов), operations (выписка), "
-    "payment_status (статусы документов), counterparties (справочник), "
-    "currency_rates (курсы), unknown (неясный, неподдерживаемый запрос или отказ). "
-    "Не решай задачу, верни только intent."
+    "Ты выбираешь инструмент помощника банка. Вызови ровно одну функцию и передай {}. "
+    "Даты, суммы, имена и реквизиты остаются на сервере. Маркеры обозначают их наличие. "
+    "Вопрос о назначении, получателе или отдельной сумме — operation_lookup. "
+    "Поступления, списания или движение денег за период в целом — summary; "
+    "запрос списка строк выписки — statement. "
+    "Просьба подготовить новый платёж — prepare_payment; статус прежнего — payment_status. "
+    "Отрицание, неоднозначное намерение или посторонний запрос — clarify. Не отвечай текстом."
 )
 
-def _intent_prompt(message: str) -> str:
-    labels = []
-    for word in re.findall(r"[а-яё]+", message.casefold()):
-        label = next(
-            (key for key, prefixes in SIGNALS.items()
-             if (word in prefixes if key == "нет" else word.startswith(prefixes))),
-            "[…]",
-        )
+def _intent_prompt(message: str, context: str | None = None) -> str:
+    query = message.casefold()
+    sanitized = re.sub(r"(?:«[^»]*»|\"[^\"\n]*\")", " […] ", query)
+    sanitized = re.sub(r"\bназначение\s*:.*", "назначение […]", sanitized, flags=re.DOTALL)
+    sanitized = re.sub(r"\b(?:ооо|оао|зао|ип)\s+[^\s,;!?]+", " [контрагент] ", sanitized)
+    labels: list[str] = []
+    for word in re.findall(r"[^\W_]+(?:[-@./][^\W_]+)*|[^\s]", sanitized):
+        if word in COUNTERPARTIES or word in COUNTERPARTY_FORMS:
+            label = "[контрагент]"
+        elif word in PUBLIC_WORDS or word in ("?", "!", ",", ":"):
+            label = word
+        else:
+            label = next(
+                (key for key, prefixes in SIGNALS.items()
+                 if re.fullmatch(r"[а-яё]+", word) and word.startswith(prefixes)),
+                "[…]",
+            )
         if not labels or labels[-1] != label:
             labels.append(label)
+    if query_amount(query) is not None:
+        labels.insert(0, "указана точная сумма")
+    if OPERATION_QUESTION.search(query):
+        labels.insert(0, "вопрос о назначении или стороне операции")
+    if re.search(r"\b(?:" + "|".join(MONTHS) + r")[а-яё]*\b|\d{4}-\d{2}-\d{2}|\bмесяц\b", query):
+        labels.insert(0, "указан период")
+    if context in TOOL_DESCRIPTIONS:
+        labels.insert(0, "Текущий сценарий: " + context + ". Новый вопрос:")
     if not any(label not in ("[…]", "нет") for label in labels):
         return ""
     return " ".join(labels[:48])
 
 
-def classify_intent(message: str) -> str | None:
-    prompt = _intent_prompt(message)
+def choose_bank_tool(message: str, context: str | None = None) -> str | None:
+    prompt = _intent_prompt(message, context)
     if not prompt:
         return None
-    result = _complete(
-        SYSTEM_PROMPT, prompt, "bank_intent",
-        {"intent": {"type": "string", "enum": INTENTS}}, 64, 0,
-    )
-    intent = result.get("intent") if result else None
-    return intent if intent in INTENTS else None
-
-
-def phrase_answer(message: str, topic: str, facts: str) -> str:
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        return facts
-    marker = "[[ФАКТЫ]]"
-    result = _complete(
-        "Напиши живой короткий ответ банковского помощника по обезличенной теме. "
-        "Вставь ровно один раз маркер [[ФАКТЫ]] на отдельной строке; там появятся факты демобанка. "
-        "Добавь уместное вступление или короткое уточнение, не пересказывай маркер. "
-        "Не добавляй суммы, имена, даты, обещания, статусы и другие факты. "
-        "Не утверждай, что какие-либо платежи выполнены. Максимум два коротких предложения вокруг маркера.",
-        f"Тема: {topic}. Признаки вопроса: {_intent_prompt(message) or '[…]'}.",
-        "bank_wording", {"answer": {"type": "string"}}, 128, 0.4,
-    )
-    answer = result.get("answer") if result else None
-    if not isinstance(answer, str) or answer.count(marker) != 1 or len(answer) > 400:
-        return facts
-    surrounding = answer.replace(marker, "").strip()
-    if not surrounding or re.search(r"\d|[<>\[\]{}]|https?://", surrounding):
-        return facts
-    if re.search(
-        r"выполнен|провед[её]н|отправлен|успешно|перев[её]ден|"
-        r"списан[ыо]|хват[аи]|достаточ|недост|отклон[её]н|блокир|одобрен",
-        surrounding.casefold(),
-    ):
-        return facts
-    return answer.replace(marker, facts).strip()
+    result = _completion(SYSTEM_PROMPT, prompt, {
+        "tools": TOOLS, "tool_choice": "required",
+    }, 256, 0)
+    try:
+        calls = result["tool_calls"]
+        if len(calls) != 1 or calls[0]["type"] != "function":
+            raise ValueError
+        function = calls[0]["function"]
+        if function["name"] not in TOOL_DESCRIPTIONS or json.loads(function["arguments"]) != {}:
+            raise ValueError
+    except (ValueError, KeyError, TypeError, IndexError):
+        if result is not None:
+            MODEL_STATUS.set("unavailable")
+        return None
+    MODEL_STATUS.set("responded")
+    return function["name"]
 
 
 def assess_payment_evidence(document: dict | None, debit: dict | None) -> str | None:
@@ -156,6 +194,29 @@ def assess_payment_evidence(document: dict | None, debit: dict | None) -> str | 
 def _complete(
     system: str, prompt: str, schema: str, properties: dict, max_tokens: int, temperature: float
 ) -> dict | None:
+    response = _completion(system, prompt, {"response_format": {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema, "strict": True,
+            "schema": {"type": "object", "properties": properties,
+                       "required": list(properties), "additionalProperties": False},
+        },
+    }}, max_tokens, temperature)
+    try:
+        result = json.loads(response["content"])
+        if isinstance(result, dict):
+            MODEL_STATUS.set("responded")
+            return result
+    except (ValueError, KeyError, TypeError):
+        pass
+    if response is not None:
+        MODEL_STATUS.set("unavailable")
+    return None
+
+
+def _completion(
+    system: str, prompt: str, options: dict, max_tokens: int, temperature: float
+) -> dict | None:
     key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if not key:
         return None
@@ -167,19 +228,7 @@ def _complete(
         ],
         "temperature": temperature,
         "max_tokens": max_tokens,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {
-                "name": schema,
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": list(properties),
-                    "additionalProperties": False,
-                },
-            },
-        },
+        **options,
         "provider": {"data_collection": "deny", "zdr": True, "require_parameters": True},
     }
     request = Request(
@@ -192,10 +241,9 @@ def _complete(
     try:
         with urlopen(request, timeout=5) as response:
             completion = json.load(response)
-        result = json.loads(completion["choices"][0]["message"]["content"])
-        if isinstance(result, dict):
-            MODEL_STATUS.set("responded")
-            return result
+        message = completion["choices"][0]["message"]
+        if isinstance(message, dict):
+            return message
     except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
         pass
     if MODEL_STATUS.get() != "responded":

@@ -1,9 +1,13 @@
 """Локальные сценарии чата на вымышленных данных."""
 
 import re
+from dataclasses import dataclass
 from datetime import date
 
-from assistant_data import forecast_reply, read_account_data
+from assistant_data import (
+    OPERATION_QUESTION, STATUS_NAMES, ListedBankItem, forecast_reply, query_amount,
+    read_account_data, statement_summary,
+)
 from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
@@ -16,7 +20,7 @@ from bank_mock import (
     format_amount,
     get_bank_state,
 )
-from openrouter_intent import classify_intent
+from openrouter_intent import choose_bank_tool
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
 PAYMENT_PATTERN = re.compile(
@@ -30,11 +34,164 @@ PAYMENT_PATTERN = re.compile(
 HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори)(?: мой)? последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
 GENERIC_RECIPIENT = re.compile(r"(?:поставщику|контрагенту|получателю)[.?!]?", re.IGNORECASE)
 NATURAL_DRAFT_PREFIX = re.compile(
-    r"(?:пожалуйста,?\s+)?(?:(?:мне нужно|можешь|можете)\s+)?"
+    r"(?:пожалуйста,?\s+)?(?:(?:мне (?:нужно|надо)|можешь|можете|хочу)\s+)?"
     r"(?:состав(?:ь|ить)|сформируй(?:те)?|сформировать|оформ(?:и|ить)|сдела(?:й|ть))\s+"
-    r"(?:плат[её]жное поручение|плат[её]ж|перевод)\s+(?:для\s+)?",
+    r"(?:плат[её]жное поручение|плат[её]ж|перевод)\b(?:\s+(?:для\s+)?|(?=[.?!]?$))",
     re.IGNORECASE,
 )
+PAYMENT_START = re.compile(
+    r"(?:пожалуйста,?\s+)?(?:(?:мне (?:нужно|надо)|хочу|можешь|можете)\s+)?"
+    r"(?:" + PAYMENT_COMMAND + r"|перечисли(?:те|ть)?|перевести|оплатить)\b\s*",
+    re.IGNORECASE,
+)
+PAYMENT_PART_AMOUNT = re.compile(
+    r"(?<![\w,.+−-])(?P<amount>[+−-]?(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[,.][0-9]{1,2})?)"
+    r"(?:\s*(?P<currency>byn|белорусских рублей|руб(?:\.|лей|ля)?|eur|usd|rub|евро|доллар\w*|российских рублей))?$",
+    re.IGNORECASE,
+)
+PAYMENT_PURPOSE = re.compile(r"(?:^|\s)(?=за\s+|назначение\s*:)", re.IGNORECASE)
+PAYMENT_BYN = re.compile(r"byn|белорусских рублей|руб(?:\.|лей|ля)?", re.IGNORECASE)
+BARE_PURPOSE = re.compile(r"(?:оплата|предоплата|аванс|по\s+(?:сч[её]ту|договору|документу))\s+\S", re.IGNORECASE)
+ORDINAL_STEMS = (
+    "перв", "втор", "трет", "четверт", "пят", "шест", "седьм", "восьм", "девят", "десят",
+    "одиннадцат", "двенадцат", "тринадцат", "четырнадцат", "пятнадцат", "шестнадцат",
+    "семнадцат", "восемнадцат", "девятнадцат", "двадцат",
+)
+LIST_ACTION = re.compile(r"^(?:пожалуйста,?\s+)?(?:проведи|оплати|подтверди|повтори|покажи|проверь|что с|расскажи про)\b")
+ORDINAL = re.compile(r"\b(" + "|".join(ORDINAL_STEMS) + r")(?:ый|ой|ий|ая|ую|ю|ому|ему|им|ым|ого|его|ей|ью|ом|ем)\b")
+LIST_NUMBER = re.compile(r"(?:\b(?:пункт\w*|строк\w*)\s*(?:№\s*)?(\d{1,2})\b|\b(\d{1,2})\s*(?:-\w{1,3}\b|в списке\b))")
+
+
+def listed_payment_turn(
+    message: str, items: tuple[ListedBankItem, ...],
+) -> tuple[str, list[str], dict | None] | None:
+    query = message.casefold().replace("ё", "е")
+    action = LIST_ACTION.match(query)
+    if not action:
+        return None
+    written = ORDINAL.search(query, action.end())
+    numeric = LIST_NUMBER.search(query, action.end())
+    if not written and not numeric:
+        return None
+    if written and not numeric and not re.fullmatch(
+        r"\s*(?:(?:в списке|строк\w*|операци\w*|платеж\w*|поручени\w*|пункт\w*)(?:\s+в списке)?)?[.?!]?",
+        query[written.end():],
+    ):
+        return None
+    number = ORDINAL_STEMS.index(written[1]) + 1 if written else int(numeric[1] or numeric[2])
+    if not items:
+        return "Сначала попросите показать список в этом чате, затем укажите номер строки.", [], None
+    if not 1 <= number <= len(items):
+        return f"В последнем списке {len(items)} строк. Укажите номер из этого списка.", [], None
+    selected = items[number - 1]
+    original = selected.row
+    amount = format_amount(abs(original["amount_minor"])).replace("BYN", selected.currency)
+    line = f"Строка {number} · {original['date']} · {original['name']} · {amount} · {original['purpose']}."
+    repeat = "повтори" in action[0]
+    wants_payment = bool(re.search(r"проведи|оплати|подтверди", action[0]))
+    bank = get_bank_state()
+    if selected.kind == "payment":
+        payment = next((row for row in bank["payments"] if row["id"] == original["id"]), None)
+        if not payment:
+            return "Поручение больше не найдено. Обновите список в чате.", [], None
+        steps = ["По номеру строки найдено поручение и проверен его текущий статус."]
+        line += f" Поручение № {payment['id']}, статус: {STATUS_NAMES[payment['status']]}."
+        if wants_payment and payment["status"] in ("awaiting", "draft"):
+            next_step = ("Нажмите «Подтвердить по СМС»." if payment["status"] == "awaiting"
+                         else "Откройте поручение и отправьте его на подпись.")
+            return line + "\n\n" + next_step, steps, payment
+        if not (repeat and payment["status"] == "completed"):
+            return line, steps, None
+    else:
+        steps = ["По номеру строки найдена проведённая операция в выписке."]
+        if original["amount_minor"] > 0:
+            return line + "\n\nЭто поступление. Для нового исходящего платежа укажите получателя, сумму и назначение.", steps, None
+        if not repeat:
+            return line + f"\n\nЭто списание уже проведено. Чтобы подготовить новый платёж с теми же данными, напишите «Повтори строку {number}».", steps, None
+        if selected.account_reference != bank["account"]["reference"]:
+            return line + "\n\nПовтор из выписки доступен для основного счёта BYN.", steps, None
+    recipient = find_counterparty(original["name"])
+    if recipient is None:
+        return line + "\n\nПолучатель отсутствует в справочнике. Укажите его реквизиты в «Расчётах».", steps, None
+    reply, steps, pending = _draft(recipient, abs(original["amount_minor"]), original["purpose"], steps)
+    return line + "\n\n" + reply, steps, pending
+
+
+@dataclass(frozen=True)
+class PaymentInput:
+    recipient: str | None = None
+    amount: int | None = None
+    purpose: str | None = None
+
+
+def payment_conversation(
+    message: str, previous: PaymentInput | None,
+) -> tuple[str, list[str], dict | None, PaymentInput | None] | None:
+    start = PAYMENT_START.match(message) or NATURAL_DRAFT_PREFIX.match(message)
+    if start:
+        previous = PaymentInput()
+        message = message[start.end():]
+    elif previous is None:
+        return None
+    elif re.fullmatch(r"(?:отмена|отмени подготовку(?: платежа)?|не (?:готовь|делай) плат[её]ж)[.?!]?", message, re.IGNORECASE):
+        return "Подготовка платежа отменена.", [], None, None
+
+    details = message.strip().rstrip(".?!")
+    purpose_match = PAYMENT_PURPOSE.search(details)
+    purpose = previous.purpose
+    if purpose_match:
+        purpose = re.sub(r"^назначение\s*:\s*", "", details[purpose_match.end():], flags=re.IGNORECASE)
+        details = details[:purpose_match.start()].rstrip(" ,")
+    elif (not start and previous.recipient and previous.amount is not None and not previous.purpose
+          and not message.endswith("?") and BARE_PURPOSE.match(details)):
+        purpose, details = details, ""
+    amount_match = PAYMENT_PART_AMOUNT.search(details)
+    amount = previous.amount
+    unsupported = False
+    if amount_match:
+        currency = amount_match["currency"]
+        unsupported = bool(currency and not PAYMENT_BYN.fullmatch(currency))
+        amount = None if unsupported else _parse_minor(amount_match["amount"])
+        details = details[:amount_match.start()].strip()
+    recipient_text = re.sub(
+        r"^(?:для\s+|по\s+|получатель\s*:?\s+)?(?:компани[иея]\s+)?|\s+(?:на(?: сумму)?|сумма)$", "", details,
+        flags=re.IGNORECASE,
+    ).strip(" ,:")
+    if recipient_text.casefold() in ("на", "на сумму", "сумма", "сумма:"):
+        recipient_text = ""
+    alias = find_counterparty(recipient_text) if recipient_text and (start or not previous.recipient) else None
+    if not start and not amount_match and purpose == previous.purpose and not alias:
+        return None
+    if recipient_text and not alias:
+        updated = PaymentInput(None, amount, purpose)
+        return "Получатель не найден. Укажите точное название компании или УНП.", [], None, updated
+    recipient = alias["unp"] if alias else previous.recipient
+    if amount is not None and amount <= 0:
+        amount = None
+    if purpose and len(purpose) > 140:
+        return "Сократите назначение платежа до 140 символов.", [], None, PaymentInput(recipient, amount)
+    updated = PaymentInput(recipient, amount, purpose)
+    if unsupported:
+        return "В демобанке поручения создаются в BYN. Какую сумму в BYN указать?", [], None, updated
+    if not recipient:
+        return "Кому заплатить? Напишите название компании или УНП.", [], None, updated
+    if amount is None:
+        return "Какую сумму в BYN перевести?", [], None, updated
+    if not purpose:
+        return "Что указать в назначении? Например, «за упаковку» или «назначение: оплата счёта № 42».", [], None, updated
+    counterparty = alias or find_counterparty(recipient)
+    if counterparty is None:
+        return "Укажите получателя из справочника или его УНП.", [], None, PaymentInput(None, amount, purpose)
+    reply, steps, payment = _draft(
+        counterparty, amount, purpose, [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+    )
+    return reply, steps, payment, None if payment else updated
+
+
+def _parse_minor(value: str) -> int:
+    sign = -1 if value.startswith(("-", "−")) else 1
+    whole, _, fraction = "".join(value.lstrip("+−-").split()).replace(",", ".").partition(".")
+    return sign * (int(whole) * 100 + int(fraction.ljust(2, "0")))
 
 
 def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> tuple[str, list[str], dict | None]:
@@ -81,8 +238,7 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
         return ("Получатель не найден. Проверьте название или УНП в справочнике демобанка.",
                 ["В справочнике демобанка нет точного совпадения."], None)
 
-    whole, _, fraction = "".join(match["amount"].split()).replace(",", ".").partition(".")
-    amount = int(whole) * 100 + int(fraction.ljust(2, "0"))
+    amount = _parse_minor(match["amount"])
     purpose = re.sub(r"^назначение\s*:\s*", "", match["purpose"], flags=re.IGNORECASE).strip()
     steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
     return _draft(counterparty, amount, purpose, steps)
@@ -140,7 +296,9 @@ def _expense_breakdown(bank: dict) -> str:
     return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
-def reply_to(message: str) -> tuple[str, list[str], dict | None]:
+def reply_to(
+    message: str, tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
+) -> tuple[str, list[str], dict | None]:
     query = message.casefold()
     if "где" in query:
         if "выписк" in query:
@@ -161,40 +319,44 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
     if re.fullmatch(r"(?:(?:покажи|посмотри|найди)(?: мне)?\s+)?(?:мои\s+)?платежи[.?!]?", query):
         return "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?", [], None
-    data = read_account_data(query)
+    if tool == "summary":
+        reply, steps = statement_summary(query)
+        return reply, steps, None
+    if tool == "operation_lookup":
+        if query_amount(query) is None:
+            return "На какую сумму была операция? Если помните дату, укажите её тоже.", [], None
+        data = read_account_data(query, "operations", listed_items=listed_items)
+        if data:
+            reply, steps = data
+            return reply, steps, None
+    if tool == "find_payment":
+        return _history_request("найди", counterparty_in_message(message))
+    data = read_account_data(query, tool, listed_items=listed_items)
     if data:
         reply, steps = data
         return reply, steps, None
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
     categories = _expense_categories(message)
-    asks_expenses = bool(categories) or any(word in query for word in EXPENSE_WORDS)
-    model_steps = []
-    if not (asks_balance or asks_expenses):
-        intent = classify_intent(message)
-        if intent and intent != "unknown":
-            model_steps.append("По обезличенным признакам модель определила тип запроса.")
-        data = read_account_data(query, intent)
-        if data:
-            reply, steps = data
-            return reply, model_steps + steps, None
-        if intent == "find_payment":
-            reply, steps, _ = _history_request("найди", counterparty_in_message(message))
-            return reply, model_steps + steps, None
-        if intent == "prepare_payment":
-            prefix = NATURAL_DRAFT_PREFIX.match(message)
-            if prefix:
-                reply, steps, draft = _draft_from_message("Подготовь платёж " + message[prefix.end():])
-                return reply, model_steps + steps, draft
-            return _draft_from_message(message)
-        asks_balance = intent in ("balance", "balance_and_rent")
-        if intent in ("rent_expenses", "balance_and_rent"):
-            categories = ["Аренда"]
-            asks_expenses = True
-        if intent == "expenses":
-            asks_expenses = True
+    expense_query = bool(categories) or any(word in query for word in EXPENSE_WORDS)
+    asks_expenses = expense_query and bool(re.search(
+        r"\bсколько\b|\b(?:покажи|посчитай|подсчитай)\s+(?:все\s+)?(?:расходы|затраты)\b|\bрасходы по категор",
+        query,
+    ))
+    if tool in (None, "clarify") and re.search(
+        r"движени[ея]\s+(?:денег|средств)|денежн\w*\s+поток|как\s+двигал\w*\s+(?:деньги|средства)",
+        query,
+    ):
+        reply, steps = statement_summary(query)
+        return reply, steps, None
+    asks_balance = asks_balance or tool in ("balance", "balance_and_rent")
+    if tool == "balance_and_rent":
+        categories = ["Аренда"]
+        asks_expenses = True
+    if tool == "expenses" and not asks_expenses:
+        return "Ищем конкретное списание или считаем расходы за период? Укажите сумму или период.", [], None
 
     replies = []
-    steps = model_steps
+    steps = []
     bank = get_bank_state()
     if asks_balance:
         replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
@@ -213,7 +375,29 @@ def reply_to(message: str) -> tuple[str, list[str], dict | None]:
                 "по категориям расходов."
             )
     if not replies:
+        if expense_query:
+            return "Ищем конкретное списание или считаем расходы за период? Укажите сумму или период.", [], None
         return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы, "
                 "посчитать расходы на доставку, печать, аренду, упаковку и оплату по счетам. "
                 "Уточните, что именно хотите узнать.", [], None)
     return "\n".join(replies), steps, None
+
+
+def banking_turn(
+    message: str, context_tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
+) -> tuple[str, list[str], dict | None, PaymentInput | None]:
+    query = message.casefold()
+    if OPERATION_QUESTION.search(query) or (
+        query_amount(query) is not None and re.search(r"выписк|списан|операци|плат[её]ж", query)
+    ) or re.search(r"^покажи\s+(?:все\s+)?(?:операции|выписку|поручения на подписи)\b", query):
+        reply, steps, payment = reply_to(message, listed_items=listed_items)
+        return reply, steps, payment, None
+    tool = choose_bank_tool(message, context_tool)
+    if tool == "prepare_payment":
+        if re.search(r"\bне\s+(?:надо|нужно|хочу|создавай|делай|переводи|готовь)", query):
+            return "Понял. Поручение не подготовлено.", [], None, None
+        return "Кому заплатить? Напишите название компании или УНП.", [], None, PaymentInput()
+    reply, steps, payment = reply_to(message, tool, listed_items)
+    if tool and tool != "clarify":
+        steps = ["OpenRouter выбрал инструмент по обезличенному вопросу.", *steps]
+    return reply, steps, payment, None

@@ -801,15 +801,27 @@ function addMessage(author, text, fromUser = false, steps = []) {
 function appendDraft(message, payment) {
   const card = element("div", "draft-preview");
   const open = element("button", "button secondary", "Открыть поручение № " + payment.id);
+  const approve = element("button", "button primary", "Подтвердить по СМС");
   open.type = "button";
+  approve.type = "button";
   open.addEventListener("click", () => {
     showPayment(bankState.payments.find((current) => current.id === payment.id) ?? payment);
+  });
+  approve.addEventListener("click", () => {
+    const current = bankState.payments.find((item) => item.id === payment.id);
+    if (!current) {
+      approve.disabled = true;
+      return;
+    }
+    showPayment(current);
+    if (current.status === "awaiting" && !paymentAction.hidden) sendSms();
   });
   card.append(
     element("strong", "", payment.name),
     element("p", "", formatAmount(payment.amount_minor) + " " + bankState.account.currency + " · " + payment.purpose),
-    open,
   );
+  if (payment.status === "awaiting") card.append(approve);
+  card.append(open);
   message.append(card);
   messages.scrollTop = messages.scrollHeight;
 }
@@ -872,7 +884,7 @@ form.addEventListener("submit", async (event) => {
     appendSources(reply, result.sources ?? []);
     const modelLabels = {
       responded: "OpenRouter ответил",
-      local: "Локальный ответ",
+      local: "Обработано в демобанке",
       unavailable: "OpenRouter недоступен · локальный ответ",
       not_configured: "OpenRouter не настроен · локальный ответ",
     };
