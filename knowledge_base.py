@@ -570,14 +570,17 @@ def _answer_payment_check(bank: dict, query: str) -> tuple[str, list[str]]:
     )
 
 
-def _answer_payroll(bank: dict, query: str) -> tuple[str, list[str]]:
+def answer_payroll_registry(bank: dict, _query: str) -> tuple[str, list[str]]:
     payroll = bank["payroll"]
     total = sum(item["amount_minor"] for item in payroll["employees"])
     reply = (
         f"В разделе «Зарплата» реестр «{payroll['registry']}» в статусе «черновик»: "
         f"сотрудников: {len(payroll['employees'])}, итого {format_amount(total)}. "
-        "Реестр не отправлен в банк и не влияет на остаток."
+        "Просмотр реестра не меняет остаток."
     )
+    if payroll.get("history"):
+        recent = payroll["history"][-1]
+        reply += f" Последняя выплата в демо за {recent['period']} — {format_amount(recent['amount_minor'])}."
     steps = ["Прочитан демореестр зарплаты (GET /api/bank, раздел payroll)."]
     return reply, steps
 
@@ -798,7 +801,7 @@ REACTIONS = (
     ), _answer_employees),
     Reaction("payroll", "registry", (
         r"зарплат", r"реестр", r"выплат",
-    ), _answer_payroll),
+    ), answer_payroll_registry),
     Reaction("products", "cards", (
         r"корпоративн\w* карт", r"демокарт", r"какие карты", r"карта ••",
     ), _answer_cards),

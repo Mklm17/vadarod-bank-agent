@@ -1,6 +1,7 @@
 """Локальное распознавание русской речи в коротких сообщениях."""
 
 import importlib.util
+import os
 import re
 from functools import lru_cache
 from io import BytesIO
@@ -43,7 +44,8 @@ class VoiceError(Exception):
 
 def voice_ready() -> bool:
     return (
-        all((MODEL_DIR / name).is_file() for name in ("config.json", "model.bin", "tokenizer.json"))
+        os.environ.get("VADAROD_ENABLE_VOICE", "1") != "0"
+        and all((MODEL_DIR / name).is_file() for name in ("config.json", "model.bin", "tokenizer.json"))
         and importlib.util.find_spec("faster_whisper") is not None
     )
 

@@ -189,12 +189,18 @@ class BankAgentTests(unittest.TestCase):
             self.assertNotIn(title, result.reply)
 
     @patch("llm.choose_bank_tool", return_value=None)
-    def test_generic_supplier_lookup_uses_demo_counterparty(self, _choose):
+    def test_generic_supplier_lookup_uses_actual_operations_and_repeat_asks_for_recipient(self, _choose):
         found = chat(ChatRequest(message="Найди мой последний платёж поставщику", conversation_id=uuid4()))
-        self.assertIn("ООО «Квартал»", found.reply)
-        self.assertIn("950,00 BYN", found.reply)
+        suppliers = {row["name"] for row in found.bank_state["counterparties"] if row["category"] == "Поставщики"}
+        latest = max((row for row in found.bank_state["operations"]
+                      if row["amount_minor"] < 0 and row["name"] in suppliers), key=lambda row: row["date"])
+        self.assertIn(latest["name"], found.reply)
         self.assertIsNone(found.pending_payment)
-        repeated = chat(ChatRequest(message="Повтори последний платёж поставщику", conversation_id=uuid4()))
+        conversation_id = uuid4()
+        request = chat(ChatRequest(message="Повтори последний платёж поставщику", conversation_id=conversation_id))
+        self.assertIn("Какому поставщику", request.reply)
+        self.assertIsNone(request.pending_payment)
+        repeated = chat(ChatRequest(message="Кварталу", conversation_id=conversation_id))
         self.assertEqual(repeated.pending_payment["name"], "ООО «Квартал»")
         self.assertEqual(found.bank_state["account"]["balance_minor"], repeated.bank_state["account"]["balance_minor"])
         exact = chat(ChatRequest(message="Найди мой последний платёж Принткому", conversation_id=uuid4()))

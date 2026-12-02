@@ -110,6 +110,22 @@
               </div>
             </header>
             <div class="ledger-list" id="bank-accounts"><p class="empty-state">Загружаем счета…</p></div>
+            <div class="action-section">
+              <form class="module-form" data-action-form="transfer">
+                <label>Между своими счетами <select name="direction" required><option value="to_card">С расчётного на карточный</option><option value="from_card">С карточного на расчётный</option></select></label>
+                <label>Сумма, BYN <input name="amount" inputmode="decimal" required maxlength="15"></label>
+                <button class="button secondary" type="submit">Проверить перевод</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
+            </div>
+            <div class="action-section">
+              <p id="minimum-balance-status"></p>
+              <form class="module-form" data-action-form="minimum_balance">
+                <label>Минимальный остаток, BYN <input name="amount" inputmode="decimal" required maxlength="15"></label>
+                <button class="button secondary" type="submit">Проверить изменение</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
+            </div>
           </div>
           <section class="panel ledger" aria-labelledby="recent-title">
             <header class="panel-heading">
@@ -183,7 +199,13 @@
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Зарплата и прочие выплаты</h2>
               <p>Комплексный документ для перечисления выплат сотрудникам</p>
               <div class="data-list" id="payroll-summary"><p class="empty-state">Загружаем реестр...</p></div>
-              <button type="button" class="module-link" data-module="payroll-payments">Перейти к выплатам</button>
+              <form id="payroll-form" class="module-form" data-action-form="payroll">
+                <label>Месяц выплаты <input name="period" type="month" required pattern="20[0-9]{2}-(0[1-9]|1[0-2])" placeholder="2026-11"></label>
+                <button type="submit" class="button secondary">Проверить реестр к выплате</button>
+              </form>
+              <p data-action-feedback role="status"></p>
+              <div data-action-preview></div>
+              <div id="payroll-history" class="data-list"></div>
             </article>
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Список сотрудников на выплату</h2>
@@ -216,7 +238,12 @@
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Корпоративные карты</h2>
               <p>Карты бизнеса и связанные счета</p>
               <div class="data-list" id="card-list"><p class="empty-state">Загружаем карты...</p></div>
-              <button type="button" class="module-link" data-module="cards">Посмотреть демокарту</button>
+              <form class="module-form" data-action-form="card_status">
+                <label>Карта <select name="target" required></select></label>
+                <label>Действие <select name="direction" required><option value="block">Заблокировать</option><option value="unblock">Разблокировать</option></select></label>
+                <button class="button secondary" type="submit">Проверить действие</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
             </article>
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>Кредиты</h2>
@@ -224,7 +251,12 @@
               <div class="data-list" id="credit-list"><p class="empty-state">Загружаем кредиты...</p></div>
               <h3 class="data-subtitle">Доступные программы</h3>
               <div class="data-list" id="credit-offers"></div>
-              <button type="button" class="module-link" data-module="credit">Посмотреть варианты</button>
+              <form class="module-form" data-action-form="loan_repayment">
+                <label>Кредит <select name="target" required></select></label>
+                <label>Сумма погашения, BYN <input name="amount" inputmode="decimal" required maxlength="15"></label>
+                <button class="button secondary" type="submit">Проверить досрочное погашение</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
             </article>
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Депозиты</h2>
@@ -232,7 +264,12 @@
               <div class="data-list" id="deposit-list"><p class="empty-state">Загружаем депозиты...</p></div>
               <h3 class="data-subtitle">Доступные программы</h3>
               <div class="data-list" id="deposit-offers"></div>
-              <button type="button" class="module-link" data-module="deposit">Посмотреть варианты</button>
+              <form class="module-form" data-action-form="deposit_opening">
+                <label>Депозит <select name="target" required><option value="stable">Стабильный</option><option value="savings">Накопительный</option></select></label>
+                <label>Сумма, BYN <input name="amount" inputmode="decimal" required maxlength="15"></label>
+                <button class="button secondary" type="submit">Проверить открытие депозита</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
             </article>
           </div>
         </section>
@@ -254,6 +291,13 @@
             <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Курсы валют</h2><p>Покупка и продажа валюты в демобанке</p>
               <button type="button" class="module-link" data-open-rates disabled>Посмотреть курсы</button>
+              <form class="module-form" data-action-form="exchange">
+                <label>Направление <select name="direction" required><option value="buy">Купить за BYN</option><option value="sell">Продать за BYN</option></select></label>
+                <label>Валюта <select name="target" required><option>EUR</option><option>RUB</option></select></label>
+                <label>Сумма в валюте <input name="amount" inputmode="decimal" required maxlength="15"></label>
+                <button class="button secondary" type="submit">Рассчитать обмен</button>
+              </form>
+              <p data-action-feedback role="status"></p><div data-action-preview></div>
             </article>
           </div>
         </section>
@@ -408,6 +452,7 @@
           <p id="document-account"></p>
           <label>Вид платежа <select id="document-type"><option value="">Выберите вид платежа</option></select></label>
           <label>Сумма, BYN <input id="document-amount" name="amount" inputmode="decimal" maxlength="12" required placeholder="0,00" autocomplete="off"></label>
+          <label>Минимальный остаток, BYN <input name="minimum_remaining" inputmode="decimal" maxlength="12" placeholder="Необязательно"></label>
           <label>Назначение платежа <textarea name="purpose" maxlength="140" rows="3" required></textarea></label>
         </fieldset>
         <p class="details-status" id="document-status" role="status"></p>

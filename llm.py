@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from assistant_data import (
+    AMOUNT_NUMBER,
     OPERATION_QUESTION,
     STATUS_NAMES,
     ListedBankItem,
@@ -42,7 +43,6 @@ PAYMENT_PATTERN = re.compile(
 )
 HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори)(?: мой)? последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
 GENERIC_RECIPIENT = re.compile(r"(?:поставщику|контрагенту|получателю)[.?!]?", re.IGNORECASE)
-DEMO_SUPPLIER = "квартал"
 NATURAL_DRAFT_PREFIX = re.compile(
     r"(?:пожалуйста,?\s+)?(?:(?:мне (?:нужно|надо)|можешь|можете|хочу)\s+)?"
     r"(?:состав(?:ь|ить)|сформируй(?:те)?|сформировать|оформ(?:и|ить)|сдела(?:й|ть))\s+"
@@ -132,10 +132,11 @@ class PaymentInput:
     recipient: str | None = None
     amount: int | None = None
     purpose: str | None = None
+    minimum_remaining: int = 0
 
 
 def payment_conversation(
-    message: str, previous: PaymentInput | None,
+    message: str, previous: PaymentInput | None, *, minimum_remaining: int | None = None,
 ) -> tuple[str, list[str], dict | None, PaymentInput | None] | None:
     start = PAYMENT_START.match(message) or NATURAL_DRAFT_PREFIX.match(message)
     if start:
@@ -148,6 +149,7 @@ def payment_conversation(
     elif re.match(r"^(?:как|сколько|какие?|какими|покажи|что|когда|где|сравни|посчитай)\b", message, re.IGNORECASE):
         return None
 
+    reserve = previous.minimum_remaining if minimum_remaining is None else minimum_remaining
     details = message.strip().rstrip(".?!")
     purpose_match = PAYMENT_PURPOSE.search(details)
     purpose = previous.purpose
@@ -175,14 +177,14 @@ def payment_conversation(
     if not start and not amount_match and purpose == previous.purpose and not alias:
         return None
     if recipient_text and not alias:
-        updated = PaymentInput(None, amount, purpose)
+        updated = PaymentInput(None, amount, purpose, reserve)
         return "Получатель не найден. Укажите точное название компании или УНП.", [], None, updated
     recipient = alias["unp"] if alias else previous.recipient
     if amount is not None and amount <= 0:
         amount = None
     if purpose and len(purpose) > 140:
-        return "Сократите назначение платежа до 140 символов.", [], None, PaymentInput(recipient, amount)
-    updated = PaymentInput(recipient, amount, purpose)
+        return "Сократите назначение платежа до 140 символов.", [], None, PaymentInput(recipient, amount, minimum_remaining=reserve)
+    updated = PaymentInput(recipient, amount, purpose, reserve)
     if unsupported:
         return "В демобанке поручения создаются в BYN. Какую сумму в BYN указать?", [], None, updated
     if not recipient:
@@ -194,9 +196,10 @@ def payment_conversation(
                 ["Назначение входит в обязательные реквизиты поручения."], None, updated)
     counterparty = alias or find_counterparty(recipient)
     if counterparty is None:
-        return "Укажите получателя из справочника или его УНП.", [], None, PaymentInput(None, amount, purpose)
+        return "Укажите получателя из справочника или его УНП.", [], None, PaymentInput(None, amount, purpose, reserve)
     reply, steps, payment = _draft(
-        counterparty, amount, purpose, [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+        counterparty, amount, purpose, [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."],
+        minimum_remaining=reserve,
     )
     return reply, steps, payment, None if payment else updated
 
@@ -207,24 +210,88 @@ def _parse_minor(value: str) -> int:
     return sign * (int(whole) * 100 + int(fraction.ljust(2, "0")))
 
 
-def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> tuple[str, list[str], dict | None]:
+def _draft(
+    counterparty: dict, amount: int, purpose: str, steps: list[str], *, minimum_remaining: int = 0,
+) -> tuple[str, list[str], dict | None]:
     try:
-        draft, bank_steps = create_payment_draft(counterparty, amount, purpose)
+        draft, bank_steps = create_payment_draft(counterparty, amount, purpose, minimum_remaining=minimum_remaining)
     except PaymentError as error:
         if error.status_code == 409:
             steps.append(f"Проверен остаток: {error}")
+            if minimum_remaining:
+                return f"Поручение не подготовлено. {error} Измените сумму или условие остатка.", steps, None
             return f"Для платежа на {format_amount(amount)} недостаточно средств.", steps, None
         return str(error), steps, None
     return "Проверьте реквизиты и сумму, затем подтвердите или отмените платёж.", steps + bank_steps, draft
 
 
+RESERVE_PREFIX = re.compile(r"(?:[,.]\s*)?\s+(?:если\b|но\s+оставь\b)", re.IGNORECASE)
+RESERVE_AMOUNT = re.compile(
+    r"(?:если\s+(?:на сч[её]те\s+)?(?:после (?:платежа|оплаты)\s+)?"
+    r"останется\s+(?:хотя бы|не меньше|минимум)|но\s+оставь\s+(?:на сч[её]те\s+)?(?:хотя бы|не меньше|минимум)?)"
+    rf"\s*(?P<amount>{AMOUNT_NUMBER})\s*(?:byn|белорусских рублей)[.?!]?\s*$",
+    re.IGNORECASE,
+)
+CONTROL_HISTORY = re.compile(
+    r"найди\s+последний\s+плат[её]ж\s+за\s+(?P<purpose>[^.!?]+)[.!?]\s*"
+    rf"подготовь\s+новый(?:\s+плат[её]ж)?\s+на\s+(?P<amount>{AMOUNT_NUMBER})\s*byn",
+    re.IGNORECASE,
+)
+
+
+def payment_control_turn(
+    message: str, previous: PaymentInput | None,
+) -> tuple[str, list[str], dict | None, PaymentInput | None] | None:
+    condition = RESERVE_PREFIX.search(message)
+    if condition is None:
+        return None
+    command = message[:condition.start()].rstrip(" ,.")
+    historical = CONTROL_HISTORY.fullmatch(command)
+    if not historical and not (PAYMENT_START.match(command) or NATURAL_DRAFT_PREFIX.match(command)):
+        return None
+    reserve = RESERVE_AMOUNT.fullmatch(message[condition.start():].lstrip(" ,"))
+    if reserve is None:
+        return ("Какой минимальный остаток в BYN сохранить после платежа? "
+                "Добавьте к запросу «если останется хотя бы 200 BYN».", [], None, previous)
+    minimum = _parse_minor(reserve["amount"])
+    if not historical:
+        return payment_conversation(command, previous, minimum_remaining=minimum)
+    search = historical["purpose"].strip().casefold()
+    operations = get_bank_state()["operations"]
+    category = expense_kind(search)
+    row = max((item for item in operations if item["amount_minor"] < 0
+               and (search in item["purpose"].casefold() or category is not None and category == expense_kind(item["purpose"]))),
+              key=lambda item: item["date"], default=None)
+    recipient = find_counterparty(row["name"]) if row else None
+    if recipient is None:
+        return "Подтверждённое списание с известным получателем не найдено. Уточните назначение или компанию.", [], None, None
+    amount = _parse_minor(historical["amount"].strip())
+    reply, steps, payment = _draft(
+        recipient, amount, row["purpose"], [f"Найдено списание от {row['date']} в демовыписке."],
+        minimum_remaining=minimum,
+    )
+    return reply, steps, payment, None
+
+
 def _history_request(action: str, recipient: str | None) -> tuple[str, list[str], dict | None]:
     generic = not recipient or GENERIC_RECIPIENT.fullmatch(recipient.strip())
-    counterparty = find_counterparty(DEMO_SUPPLIER if generic else recipient)
+    if generic and action.casefold() == "повтори":
+        return "Какому поставщику повторить платёж? Укажите его название или УНП.", [], None
+    if generic:
+        bank = get_bank_state()
+        suppliers = {item["name"]: item for item in bank["counterparties"] if item["category"] == "Поставщики"}
+        operation = max((item for item in bank["operations"]
+                         if item["amount_minor"] < 0 and item["name"] in suppliers),
+                        key=lambda item: item["date"], default=None)
+        if operation is None:
+            return "В выписке нет списаний поставщикам из демосправочника.", [], None
+        counterparty = suppliers[operation["name"]]
+    else:
+        counterparty = find_counterparty(recipient)
+        operation = find_latest_outgoing(counterparty) if counterparty else None
     if counterparty is None:
         return "Контрагент не найден. Проверьте название или укажите УНП из справочника.", [], None
     steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
-    operation = find_latest_outgoing(counterparty)
     if operation is None:
         steps.append("В демовыписке по этому контрагенту нет списаний.")
         return "Платёж не найден. Укажите другого контрагента или задайте сумму и назначение нового платежа.", steps, None
@@ -323,12 +390,25 @@ def _statement_reply(bank: dict) -> str:
     return "Операции в демовыписке:\n" + "\n".join(lines)
 
 
+CAPABILITIES_QUERY = re.compile(
+    r"^(?:какие\s+(?:у тебя\s+есть\s+)?(?:функции|возможности)|что\s+ты\s+умеешь)[.?!]?$"
+)
+
+
 def reply_to(
     message: str, tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
     *, tool_args: dict | None = None, operation_state: list[OperationFilters] | None = None,
 ) -> tuple[str, list[str], dict | None]:
     tool_args = tool_args or {}
     query = message.casefold()
+    if CAPABILITIES_QUERY.fullmatch(query):
+        return (
+            "Я могу показать остатки и выписку, найти операцию, посчитать расходы или сравнить месяцы. "
+            "Могу подготовить демоплатёж для подтверждения по СМС и помочь найти раздел кабинета. "
+            "Принимаю текст, голос и фото счёта. Попробуйте «Покажи сводку за ноябрь 2026» "
+            "или «Повтори последний платёж Кварталу».",
+            [], None,
+        )
     if "где" in query:
         if "выписк" in query:
             return "Откройте «Выписка» и выберите нужный счёт и период.", ["Раздел банковской выписки."], None
@@ -464,6 +544,9 @@ def banking_turn(
     *, operation_state: list[OperationFilters] | None = None,
 ) -> tuple[str, list[str], dict | None, PaymentInput | None]:
     query = message.casefold()
+    if CAPABILITIES_QUERY.fullmatch(query):
+        reply, steps, payment = reply_to(message)
+        return reply, steps, payment, None
     categorized_total = "сколько" in query and bool(_expense_categories(query))
     if OPERATION_QUESTION.search(query) or (
         query_amount(query) is not None and re.search(r"выписк|списан|операци|плат[её]ж", query)

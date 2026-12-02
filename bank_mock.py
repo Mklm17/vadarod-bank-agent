@@ -4,9 +4,10 @@ import re
 from calendar import monthrange
 from collections import OrderedDict
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
+from uuid import uuid4
 
 from audit import SESSION, record
 from demo_history import demo_counterparties, generate_history
@@ -340,6 +341,17 @@ class DemoBank:
     operations: list[dict]
     payments: list[dict]
     failure: bool = False
+    revision: str = field(default_factory=lambda: uuid4().hex)
+    action_previews: dict = field(default_factory=dict)
+    payroll_history: dict = field(default_factory=dict)
+    other_accounts: list[dict] = field(default_factory=lambda: [row.copy() for row in OTHER_ACCOUNTS])
+    other_operations: dict = field(default_factory=lambda: {
+        key: [row.copy() for row in rows] for key, rows in OTHER_OPERATIONS.items()
+    })
+    credits: list[dict] = field(default_factory=lambda: [row.copy() for row in CREDIT_LINES])
+    deposits: list[dict] = field(default_factory=lambda: [row.copy() for row in DEPOSITS])
+    cards: list[dict] = field(default_factory=lambda: [row.copy() for row in CARDS])
+    minimum_balance_minor: int = 0
 
 
 SESSION_BANKS: OrderedDict[str, DemoBank] = OrderedDict()
@@ -405,10 +417,12 @@ def get_bank_state() -> dict:
     bank = _session_bank()
     with LOCK:
         return {
+            "revision": bank.revision,
             "account": bank.account.copy(),
-            "accounts": [item.copy() for item in (bank.account, *OTHER_ACCOUNTS)],
+            "minimum_balance_minor": bank.minimum_balance_minor,
+            "accounts": [item.copy() for item in (bank.account, *bank.other_accounts)],
             "operations": [item.copy() for item in bank.operations],
-            "other_operations": {key: [item.copy() for item in entries] for key, entries in OTHER_OPERATIONS.items()},
+            "other_operations": {key: [item.copy() for item in entries] for key, entries in bank.other_operations.items()},
             "currency_rates": [item.copy() for item in DEMO_RATES],
             "payments": [_payment_view(item) for item in bank.payments],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
@@ -417,19 +431,20 @@ def get_bank_state() -> dict:
                 "employees": [item.copy() for item in PAYROLL_EMPLOYEES],
                 "certificates": [item.copy() for item in PAYROLL["certificates"]],
                 "salary_project_info": PAYROLL["salary_project_info"].copy(),
+                "history": [row.copy() for row in bank.payroll_history.values()],
             },
             "products": [item.copy() for item in PRODUCTS],
             "payment_types": [item.copy() for item in PAYMENT_TYPES],
-            "credits": [item.copy() for item in CREDIT_LINES],
+            "credits": [item.copy() for item in bank.credits],
             "credit_offers": [item.copy() for item in CREDIT_OFFERS],
-            "deposits": [item.copy() for item in DEPOSITS],
+            "deposits": [item.copy() for item in bank.deposits],
             "deposit_offers": [item.copy() for item in DEPOSIT_OFFERS],
-            "cards": [item.copy() for item in CARDS],
+            "cards": [item.copy() for item in bank.cards],
             "organization": ORGANIZATION.copy(),
         }
 
 
-def get_monthly_forecast() -> tuple[dict, list[dict], str]:
+def scheduled_debits() -> tuple[list[dict], str]:
     today = date.fromisoformat(_bank_date())
     end = today.replace(day=monthrange(today.year, today.month)[1])
     scheduled = [
@@ -437,9 +452,15 @@ def get_monthly_forecast() -> tuple[dict, list[dict], str]:
         for day, name, amount in DEMO_RECURRING_DEBITS
         if today.day <= day <= end.day
     ]
+    return scheduled, end.isoformat()
+
+
+def get_monthly_forecast() -> tuple[dict, list[dict], str]:
+    scheduled, end = scheduled_debits()
     with LOCK:
         record("account.forecast", result="found" if scheduled else "no_scheduled_data")
-        return _session_bank().account.copy(), scheduled, end.isoformat()
+        bank = _session_bank()
+        return {**bank.account, "minimum_balance_minor": bank.minimum_balance_minor}, scheduled, end
 
 
 def _find_payment(payment_id: str) -> dict:
@@ -508,16 +529,21 @@ def _insert_draft(fields: dict, status: str = "awaiting") -> dict:
         "date": _bank_date(),
         "status": status,
     }
-    record("payment.draft", result=status, payment_id=draft["id"], amount_minor=draft["amount_minor"])
+    record("payment.draft", result=status, payment_id=draft["id"])
     payments.insert(0, draft)
     return draft.copy()
 
 
-def _check_funds(amount: int) -> None:
-    balance = _session_bank().account["balance_minor"]
+def _check_funds(amount: int, minimum_remaining: int = 0) -> None:
+    bank = _session_bank()
+    balance = bank.account["balance_minor"]
+    minimum_remaining = max(minimum_remaining, bank.minimum_balance_minor)
     record("account.balance.check", result="insufficient" if amount > balance else "sufficient")
     if amount > balance:
         raise PaymentError(409, f"На счёте доступно {format_amount(balance)}.")
+    if balance - amount < minimum_remaining:
+        raise PaymentError(409, f"После платежа останется {format_amount(balance - amount)}. "
+                                f"Указанный резерв {format_amount(minimum_remaining)}.")
 
 
 def _validate_payment(amount: int, purpose: str) -> None:
@@ -525,11 +551,11 @@ def _validate_payment(amount: int, purpose: str) -> None:
         raise PaymentError(422, "Укажите положительную сумму и назначение до 140 символов.")
 
 
-def verify_payment(amount: int, purpose: str) -> None:
+def verify_payment(amount: int, purpose: str, minimum_remaining: int = 0) -> None:
     _validate_payment(amount, purpose)
     _guard()
     with LOCK:
-        _check_funds(amount)
+        _check_funds(amount, minimum_remaining)
 
 
 def _send_to_signature(payment: dict) -> None:
@@ -538,22 +564,28 @@ def _send_to_signature(payment: dict) -> None:
 
 
 def create_payment_draft(
-    counterparty: dict, amount: int, purpose: str, *, awaiting: bool = True
+    counterparty: dict, amount: int, purpose: str, *, awaiting: bool = True, minimum_remaining: int = 0
 ) -> tuple[dict, list[str]]:
     _validate_payment(amount, purpose)
+    if not 0 <= minimum_remaining <= 99_999_999_999:
+        raise PaymentError(422, "Проверьте сумму резерва.")
     _guard()
     bank = _session_bank()
     with LOCK:
         steps = []
         if awaiting:
-            _check_funds(amount)
+            _check_funds(amount, minimum_remaining)
             steps.append(f"Проверен остаток счёта: {format_amount(bank.account['balance_minor'])}.")
+            if minimum_remaining:
+                left = bank.account["balance_minor"] - amount
+                steps.append(f"После платежа останется {format_amount(left)}, резерв {format_amount(minimum_remaining)} соблюдён.")
         for payment in bank.payments:
             same_recipient = all(payment[key] == counterparty[key] for key in ("name", "reference", "unp", "bic"))
             if (
                 payment["status"] in ("awaiting", "draft")
                 and same_recipient
                 and payment["amount_minor"] == amount
+                and payment.get("minimum_remaining", 0) == minimum_remaining
                 and payment["purpose"].casefold() == purpose.casefold()
             ):
                 if awaiting and payment["status"] == "draft":
@@ -561,7 +593,9 @@ def create_payment_draft(
                 steps.append("Найдено совпадающее поручение.")
                 return _payment_view(payment), steps
         stage = "awaiting" if awaiting else "draft"
-        draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose}, stage)
+        draft = _insert_draft(
+            {**counterparty, "amount_minor": amount, "purpose": purpose, "minimum_remaining": minimum_remaining}, stage
+        )
         steps.append(f"Создан черновик № {draft['id']}.")
         return _payment_view(draft), steps
 
@@ -574,7 +608,7 @@ def submit_payment(payment_id: str) -> dict:
             return payment.copy()
         if payment["status"] != "draft":
             raise PaymentError(409, "На подпись можно отправить только черновик.")
-        _check_funds(payment["amount_minor"])
+        _check_funds(payment["amount_minor"], payment.get("minimum_remaining", 0))
         _send_to_signature(payment)
         return payment.copy()
 
@@ -601,7 +635,7 @@ def confirm_payment(payment_id: str) -> dict:
         if payment["status"] != "awaiting":
             raise PaymentError(409, "Поручение больше не ожидает подтверждения.")
         amount = payment["amount_minor"]
-        _check_funds(amount)
+        _check_funds(amount, payment.get("minimum_remaining", 0))
         operation = {
             "date": _bank_date(),
             "name": payment["name"],
@@ -610,7 +644,7 @@ def confirm_payment(payment_id: str) -> dict:
             "amount_minor": -amount,
             "payment_id": payment_id,
         }
-        record("payment.confirm", result="confirmed", payment_id=payment_id, amount_minor=amount)
+        record("payment.confirm", result="confirmed", payment_id=payment_id)
         bank.account["balance_minor"] -= amount
         bank.operations.insert(0, operation)
         payment["status"] = "completed"

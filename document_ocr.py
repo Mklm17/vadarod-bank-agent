@@ -1,6 +1,7 @@
 """Локальное распознавание фотографий документов и извлечение полей счёта."""
 
 import importlib.util
+import os
 import re
 from functools import lru_cache
 from io import BytesIO
@@ -36,7 +37,8 @@ class DocumentError(Exception):
 def document_ready() -> bool:
     weights = ("PP-OCRv6_det_small.onnx", "ch_ppocr_mobile_v2.0_cls_mobile.onnx", "cyrillic_PP-OCRv5_rec_mobile.onnx")
     return (
-        READY_MARKER.is_file()
+        os.environ.get("VADAROD_ENABLE_OCR", "1") != "0"
+        and READY_MARKER.is_file()
         and all((MODEL_DIR / name).is_file() for name in weights)
         and all(importlib.util.find_spec(name) for name in ("rapidocr", "PIL", "onnxruntime"))
     )
