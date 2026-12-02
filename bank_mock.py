@@ -1,4 +1,4 @@
-"""Вымышленные данные для демонстрации бизнес-банка."""
+"""Синтетические данные для локальной модели банковского кабинета."""
 
 import re
 import uuid
@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from threading import Lock
+from threading import Lock, RLock
 from uuid import uuid4
 
 from audit import SESSION, record
@@ -38,10 +38,6 @@ DEMO_RATES = (
     {"currency": "RUB", "units": 100, "buy": "3,5000", "sell": "3,6200"},
 )
 
-DEMO_RECURRING_DEBITS = (
-    (20, "Оплата поставщику", 173000),
-    (28, "Аренда мастерской", 95000),
-)
 FORECAST_SAFE_BUFFER_MINOR = 100000
 
 PAYROLL_EMPLOYEES = (
@@ -85,19 +81,19 @@ PAYROLL = {
     "employees": list(PAYROLL_EMPLOYEES),
     "certificates": (
         {"id": "tax-certificate", "title": "Об исполнении налоговых обязательств",
-         "document": "Образец DEMO-01", "issued": "2026-12-01", "valid_until": "2027-03-01",
+         "document": "Образец № 01", "issued": "2026-12-01", "valid_until": "2027-03-01",
          "status": "Доступна"},
         {"id": "fund-certificate", "title": "Об отсутствии обязательств перед Фондом",
-         "document": "Образец DEMO-02", "issued": "2026-12-01", "valid_until": "2027-03-01",
+         "document": "Образец № 02", "issued": "2026-12-01", "valid_until": "2027-03-01",
          "status": "Доступна"},
     ),
-    "salary_project": "Демореестр",
+    "salary_project": "Зарплатный реестр",
     "salary_project_info": {
         "status": "Не подключён",
         "bank": "СберБизнес Беларусь",
         "employees": 6,
         "payout_day": "5-е число месяца",
-        "note": "Доступен демореестр со списком сотрудников и суммами выплат.",
+        "note": "Доступен зарплатный реестр со списком сотрудников и суммами выплат.",
     },
 }
 
@@ -181,7 +177,7 @@ ORGANIZATION = {
     "short_name": "ИП Ланской А. В.",
     "unp": "DEMO-UNP-777",
     "registration": "Свидетельство о регистрации № DEMO-REG-4812 от 12.03.2019",
-    "address": "220089, г. Минск, ул. Демонстрационная, 12, офис 4",
+    "address": "220089, г. Минск, ул. Заводская, 12, офис 4",
     "director": "Ланской Алексей Викторович",
     "accountant": "Ланская Марина Сергеевна",
     "phone": "+375 (17) 200-48-12",
@@ -213,7 +209,7 @@ PAYMENT_TYPES = (
 )
 
 PRODUCTS = (
-    {"id": "cards", "title": "Корпоративные карты", "card": "Демокарта •• 4815",
+    {"id": "cards", "title": "Корпоративные карты", "card": "Корпоративная карта •• 4815",
      "reference": "DEMO-BYN-4815", "currency": "BYN", "count": len(CARDS),
      "catalog": "Карты бизнеса и связанные счета"},
     {"id": "credit", "title": "Кредиты", "count": len(CREDIT_LINES),
@@ -234,23 +230,23 @@ OTHER_OPERATIONS = {
     "DEMO-EUR-4814": (
         {"date": "2026-11-27", "name": "ООО «Модуль»", "purpose": "Оплата заказа",
          "category": "Выручка", "amount_minor": 200000},
-        {"date": "2026-11-18", "name": "ООО «ДемоСезон»", "purpose": "Предоплата за бумагу",
+        {"date": "2026-11-18", "name": "ООО «ТоргСезон»", "purpose": "Предоплата за бумагу",
          "category": "Поставщики", "amount_minor": -63000},
         {"date": "2026-11-08", "name": "ООО «БелМаркет»", "purpose": "Поступление за упаковку",
          "category": "Выручка", "amount_minor": 122000},
     ),
     "DEMO-BYN-4815": (
-        {"date": "2026-12-01", "name": "АЗС «ДемоТопливо»", "purpose": "Топливо для доставки",
+        {"date": "2026-12-01", "name": "АЗС «АвтоМаршрут»", "purpose": "Топливо для доставки",
          "category": "Транспорт", "amount_minor": -4850},
-        {"date": "2026-11-28", "name": "Магазин «ОфисДемо»", "purpose": "Канцелярские товары",
+        {"date": "2026-11-28", "name": "Магазин «КанцМаркет»", "purpose": "Канцелярские товары",
          "category": "Офис", "amount_minor": -2750},
-        {"date": "2026-11-25", "name": "ООО «ДемоМедиа»", "purpose": "Реклама тиража",
+        {"date": "2026-11-25", "name": "ООО «МедиаФормат»", "purpose": "Реклама тиража",
          "category": "Реклама", "amount_minor": -6800},
         {"date": "2026-11-20", "name": "Перевод с расчётного счёта", "purpose": "Пополнение карточного счёта",
          "category": "Перевод между счетами", "amount_minor": 35000},
-        {"date": "2026-11-18", "name": "АЗС «ДемоТопливо»", "purpose": "Топливо для курьера",
+        {"date": "2026-11-18", "name": "АЗС «АвтоМаршрут»", "purpose": "Топливо для курьера",
          "category": "Транспорт", "amount_minor": -3920},
-        {"date": "2026-11-14", "name": "Магазин «ОфисДемо»", "purpose": "Бумага и расходные материалы",
+        {"date": "2026-11-14", "name": "Магазин «КанцМаркет»", "purpose": "Бумага и расходные материалы",
          "category": "Офис", "amount_minor": -3180},
     ),
 }
@@ -311,7 +307,7 @@ PAYMENTS = [
      "unp": "DEMO-UNP-900", "bic": "DEMO-BIC"},
 ]
 
-LOCK = Lock()
+LOCK = RLock()
 
 
 COUNTERPARTIES = {
@@ -346,15 +342,6 @@ COUNTERPARTY_FORMS = {
     "принткому": "принтком", "принткома": "принтком",
     "кварталу": "квартал", "квартала": "квартал",
     "модулю": "модуль", "модуля": "модуль",
-    "демокурьеру": "демокурьер", "демокурьера": "демокурьер",
-    "демопринту": "демопринт", "демопринта": "демопринт",
-    "демотаре": "демотара", "демотары": "демотара",
-    "демолинии": "демолиния", "демолинию": "демолиния",
-    "демоскладу": "демосклад", "демосклада": "демосклад",
-    "демобумаге": "демобумага", "демобумаги": "демобумага",
-    "демосезону": "демосезон", "демосезона": "демосезон",
-    "демотиражу": "демотираж", "демотиража": "демотираж",
-    "демолисту": "демолист", "демолиста": "демолист",
     "имнс": "имнс", "фсзн": "фсзн",
     "рандтрансу": "рандтранс", "рандтранса": "рандтранс",
     "полиграфсервису": "полиграфсервис", "полиграфсервиса": "полиграфсервис",
@@ -364,7 +351,6 @@ COUNTERPARTY_FORMS = {
     "бумторгу": "бумторг", "бумторга": "бумторг",
     "белмаркету": "белмаркет", "белмаркета": "белмаркет",
     "торгсезону": "торгсезон", "торгсезона": "торгсезон",
-    "промлисту": "промлист", "промлиста": "промлист",
 }
 
 _DEMO_PAYMENTS, _DEMO_OPERATIONS = generate_history(COUNTERPARTIES)
@@ -389,8 +375,10 @@ class DemoBank:
     failure: bool = False
     revision: str = field(default_factory=lambda: uuid4().hex)
     action_previews: dict = field(default_factory=dict)
+    pending_actions: dict = field(default_factory=dict)
     payroll_history: dict = field(default_factory=dict)
     minimum_balance_minor: int = 0
+    monthly_obligations: dict[str, list[dict]] = field(default_factory=dict)
 
 
 SESSION_BANKS: OrderedDict[str, DemoBank] = OrderedDict()
@@ -447,9 +435,9 @@ class PaymentError(Exception):
 
 
 class BankUnavailable(PaymentError):
-    """Имитация технического сбоя банка для демонстрации обработки ошибки 500."""
+    """Имитация технического сбоя API для проверки обработки ошибки 500."""
 
-    def __init__(self, message: str = "Сервис демобанка временно недоступен."):
+    def __init__(self, message: str = "Банковский сервис временно недоступен."):
         super().__init__(500, message)
 
 
@@ -479,6 +467,10 @@ def get_bank_state() -> dict:
             "revision": bank.revision,
             "account": bank.account.copy(),
             "minimum_balance_minor": bank.minimum_balance_minor,
+            "forecast_month": _bank_date()[:7],
+            "monthly_obligations": [
+                item.copy() for item in bank.monthly_obligations.get(_bank_date()[:7], [])
+            ],
             "accounts": [item.copy() for item in (bank.account, *bank.other_accounts)],
             "operations": [item.copy() for item in bank.operations],
             "other_operations": {key: [item.copy() for item in entries] for key, entries in bank.other_operations.items()},
@@ -487,8 +479,8 @@ def get_bank_state() -> dict:
             "counterparties": [item.copy() for item in bank.counterparties.values()],
             "payroll": {
                 **{key: value for key, value in PAYROLL.items() if key not in ("employees", "certificates", "salary_project_info")},
-                "employees": [item.copy() for item in PAYROLL_EMPLOYEES],
-                "certificates": [item.copy() for item in PAYROLL["certificates"]],
+                "employees": [item.copy() for item in bank.payroll["employees"]],
+                "certificates": [item.copy() for item in bank.payroll["certificates"]],
                 "salary_project_info": PAYROLL["salary_project_info"].copy(),
                 "history": [row.copy() for row in bank.payroll_history.values()],
             },
@@ -507,11 +499,42 @@ def scheduled_debits() -> tuple[list[dict], str]:
     today = date.fromisoformat(_bank_date())
     end = today.replace(day=monthrange(today.year, today.month)[1])
     scheduled = [
-        {"date": today.replace(day=day).isoformat(), "name": name, "amount_minor": amount}
-        for day, name, amount in DEMO_RECURRING_DEBITS
-        if today.day <= day <= end.day
+        item.copy() for item in _session_bank().monthly_obligations.get(today.strftime("%Y-%m"), [])
+        if today.replace(day=1).isoformat() <= item["date"] <= end.isoformat()
     ]
     return scheduled, end.isoformat()
+
+
+def add_monthly_obligation(name: str, amount_minor: int, due_day: int) -> dict:
+    _guard()
+    name = name.strip() if isinstance(name, str) else ""
+    if not name or len(name) > 100:
+        raise PaymentError(422, "Укажите название платежа до 100 символов.")
+    if isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or not 1 <= amount_minor <= 99_999_999_999:
+        raise PaymentError(422, "Сумма обязательного платежа должна быть положительной.")
+    if isinstance(due_day, bool) or not isinstance(due_day, int):
+        raise PaymentError(422, "Укажите день платежа в пределах текущего месяца.")
+    today = date.fromisoformat(_bank_date())
+    last_day = monthrange(today.year, today.month)[1]
+    if not 1 <= due_day <= last_day:
+        raise PaymentError(422, f"День платежа должен быть от 1 до {last_day}.")
+    month = today.strftime("%Y-%m")
+    item = {
+        "id": uuid4().hex,
+        "name": name,
+        "date": date(today.year, today.month, due_day).isoformat(),
+        "amount_minor": amount_minor,
+        "currency": _session_bank().account["currency"],
+    }
+    bank = _session_bank()
+    with LOCK:
+        entries = bank.monthly_obligations.setdefault(month, [])
+        if any(row["name"].casefold() == name.casefold() and row["date"] == item["date"] for row in entries):
+            raise PaymentError(409, "Такой обязательный платёж на эту дату уже есть в списке.")
+        entries.append(item)
+        entries.sort(key=lambda row: (row["date"], row["name"].casefold()))
+        record("account.obligation", result="added", obligation_id=item["id"], amount_minor=amount_minor)
+        return item.copy()
 
 
 def get_monthly_forecast() -> tuple[dict, list[dict], str]:
@@ -582,7 +605,7 @@ def get_transactions(
     categories: set[str] | frozenset[str] | None = None,
     purpose_terms: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> dict:
-    """Фильтрует демовыписки и считает точные итоги исключительно в Python."""
+    """Фильтрует выписки и считает точные итоги исключительно в Python."""
     _guard()
     if tx_type not in (None, "all", "both", "incoming", "outgoing"):
         raise PaymentError(422, "Неизвестный тип операции.")
@@ -721,22 +744,18 @@ def get_balance(currency: str | None = None) -> dict:
 
 
 def get_forecast(days: int | None = None) -> dict:
-    """Считает известные регулярные списания на ближайшие дни."""
+    """Считает платежи только из списка обязательств текущего месяца."""
     _guard()
-    horizon = 30 if days is None else days
+    today = date.fromisoformat(_bank_date())
+    horizon = monthrange(today.year, today.month)[1] - today.day + 1 if days is None else days
     if not 1 <= horizon <= 366:
         raise PaymentError(422, "Период прогноза должен быть от 1 до 366 дней.")
-    today = date.fromisoformat(_bank_date())
     end = today + timedelta(days=horizon - 1)
-    scheduled = []
-    for offset in range(horizon):
-        day = today + timedelta(days=offset)
-        for recurring_day, name, amount in DEMO_RECURRING_DEBITS:
-            if day.day == recurring_day:
-                scheduled.append({
-                    "date": day.isoformat(), "name": name, "amount_minor": amount,
-                    "currency": _session_bank().account["currency"],
-                })
+    month_items = _session_bank().monthly_obligations.get(today.strftime("%Y-%m"), [])
+    scheduled = [
+        item.copy() for item in month_items
+        if today.replace(day=1).isoformat() <= item["date"] <= end.isoformat()
+    ]
     record("account.forecast", result="found" if scheduled else "no_scheduled_data")
     balance = _session_bank().account.copy()
     total = sum(item["amount_minor"] for item in scheduled)
@@ -744,6 +763,8 @@ def get_forecast(days: int | None = None) -> dict:
         "account": balance, "from": today.isoformat(), "to": end.isoformat(),
         "scheduled": scheduled, "scheduled_total_minor": total,
         "projected_balance_minor": balance["balance_minor"] - total,
+        "obligations_configured": bool(month_items),
+        "obligations_month": today.strftime("%Y-%m"),
     }
 
 
@@ -752,14 +773,14 @@ def analyze_cashflow_forecast(
 ) -> dict:
     """Project liquid balances, scheduled debits, and user-provided expenses in BYN."""
     _guard()
-    horizon = 30 if days is None else days
+    today = date.fromisoformat(_bank_date())
+    horizon = monthrange(today.year, today.month)[1] - today.day + 1 if days is None else days
     if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 366:
         raise PaymentError(422, "Период прогноза должен быть от 1 до 366 дней.")
     expenses = hypothetical_expenses or []
     if not isinstance(expenses, list) or len(expenses) > 10:
         raise PaymentError(422, "Для сценария можно указать не более 10 расходов.")
 
-    today = date.fromisoformat(_bank_date())
     forecast = get_forecast(horizon)
     bank = _session_bank()
     account_balances = []
@@ -830,8 +851,8 @@ def analyze_cashflow_forecast(
 
     assumptions = [
         "Новых поступлений и незапланированных списаний до конца периода не будет.",
-        "Остатки в валютах оценены в BYN по демонстрационным курсам покупки; фактический обмен не выполнялся.",
-        "Учитываются только регулярные списания из календаря демобанка; налоги и иные обязательства не заданы.",
+        "Остатки в валютах оценены в BYN по условным курсам покупки; фактический обмен не выполнялся.",
+        "Учитываются только обязательные платежи, внесённые в список на этот месяц; список может быть неполным.",
         f"Безопасный порог прогноза — не ниже {format_amount(safe_threshold)}.",
     ]
     if excluded_expenses:
@@ -859,6 +880,8 @@ def analyze_cashflow_forecast(
         "safe_threshold_minor": safe_threshold,
         "warnings": warnings,
         "assumptions": assumptions,
+        "obligations_configured": forecast["obligations_configured"],
+        "obligations_month": forecast["obligations_month"],
     }
 
 
@@ -1209,7 +1232,7 @@ def _rate(currency: str, *, sell: bool) -> Decimal:
         return Decimal("1")
     rate = next((item for item in DEMO_RATES if item["currency"] == currency), None)
     if rate is None:
-        raise PaymentError(422, "Для этой валюты нет демонстрационного курса.")
+        raise PaymentError(422, "Для этой валюты курс не указан.")
     value = Decimal((rate["sell"] if sell else rate["buy"]).replace(",", "."))
     return value / Decimal(rate["units"])
 
@@ -1370,7 +1393,7 @@ def order_payroll_certificate(kind: str) -> dict:
         issued = _bank_date()
         certificate = {
             "id": f"DEMO-CERT-{sequence:03}", "title": title,
-            "document": f"DEMO-{kind.upper()}-{sequence:03}", "issued": issued,
+            "document": f"Справка № {sequence:03}", "issued": issued,
             "valid_until": (date.fromisoformat(issued) + timedelta(days=90)).isoformat(),
             "status": "Заказана",
         }
@@ -1392,7 +1415,7 @@ def add_counterparty(counterparty: dict) -> dict:
             **counterparty,
             "contact": counterparty.get("contact", "Контактное лицо DEMO"),
             "phone": counterparty.get("phone", "+375 (17) 200-00-00"),
-            "address": counterparty.get("address", "г. Минск, ул. Демонстрационная, 1"),
+            "address": counterparty.get("address", "г. Минск, ул. Заводская, 1"),
             "contract": counterparty.get("contract", "Договор DEMO"),
             "status": "Активный",
             "since": _bank_date(),
@@ -1488,6 +1511,532 @@ def create_deposit(offer_id: str, amount_minor: int) -> dict:
             "category": "Депозиты", "amount_minor": -amount_minor,
         })
         return deepcopy(deposit)
+
+
+def _agent_amount_minor(value: int | float | str, currency: str = "BYN") -> int:
+    if currency not in ("BYN", "RUB", "EUR", "USD") or isinstance(value, bool):
+        raise PaymentError(422, "Проверьте сумму и валюту операции.")
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise PaymentError(422, "Укажите корректную сумму.") from error
+    if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -2:
+        raise PaymentError(422, "Сумма должна быть положительной и содержать не более двух знаков.")
+    minor = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if minor > 99_999_999_999:
+        raise PaymentError(422, "Сумма превышает допустимый предел.")
+    return minor
+
+
+def _agent_nonnegative_minor(value: int | float | str) -> int:
+    if isinstance(value, bool):
+        raise PaymentError(422, "Укажите корректную сумму.")
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise PaymentError(422, "Укажите корректную сумму.") from error
+    if not amount.is_finite() or amount < 0 or amount.as_tuple().exponent < -2:
+        raise PaymentError(422, "Сумма должна быть неотрицательной и содержать не более двух знаков.")
+    minor = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if minor > 99_999_999_999:
+        raise PaymentError(422, "Сумма превышает допустимый предел.")
+    return minor
+
+
+def _agent_public_action(action: dict) -> dict:
+    return deepcopy(action["public"])
+
+
+def _agent_action_parameters(**values: object) -> list[dict]:
+    return [{"label": label, "value": str(value)} for label, value in values.items() if value is not None]
+
+
+def _agent_account(value: str) -> dict:
+    bank = _session_bank()
+    token = value.casefold().strip()
+    accounts = (bank.account, *bank.other_accounts)
+    matches = [
+        account for account in accounts
+        if token in (
+            account["reference"].casefold(), account["currency"].casefold(),
+            account["label"].casefold(),
+        )
+        or token in account["label"].casefold()
+        or token in account["reference"].casefold()
+    ]
+    if len(matches) != 1:
+        raise PaymentError(422, "Уточните счёт списания или зачисления по названию или валюте.")
+    return matches[0]
+
+
+def _agent_employee(value: str) -> dict:
+    employees = _session_bank().payroll["employees"]
+    token = value.casefold().strip()
+    matches = [
+        employee for employee in employees
+        if token == employee["id"].casefold()
+        or token == employee["name"].casefold()
+        or token in employee["name"].casefold()
+    ]
+    if len(matches) != 1:
+        raise PaymentError(422, "Уточните фамилию сотрудника из зарплатного реестра.")
+    return matches[0]
+
+
+def _agent_card(value: str) -> dict:
+    cards = _session_bank().cards
+    token = value.casefold().strip()
+    matches = [
+        card for card in cards
+        if token == card["id"].casefold()
+        or token in card["number"].casefold()
+        or token in card["holder"].casefold()
+    ]
+    if len(matches) != 1:
+        raise PaymentError(422, "Уточните карту по владельцу или последним цифрам.")
+    return matches[0]
+
+
+def _agent_pending_action(
+    kind: str,
+    title: str,
+    parameters: dict,
+    display: list[dict],
+    *,
+    warnings: list[str] | None = None,
+    requires_sms: bool = False,
+) -> dict:
+    bank = _session_bank()
+    if len(bank.pending_actions) >= 20:
+        raise PaymentError(429, "Открыто слишком много действий. Отмените ненужные и попробуйте снова.")
+    action_id = uuid4().hex
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
+    public = {
+        "id": action_id,
+        "action_id": action_id,
+        "type": kind,
+        "title": title,
+        "parameters": display,
+        "warnings": warnings or [],
+        "requires_sms": requires_sms,
+        "expires_at": expires_at.isoformat(),
+        "status": "awaiting_confirmation",
+    }
+    bank.pending_actions[action_id] = {
+        "id": action_id,
+        "kind": kind,
+        "payload": deepcopy(parameters),
+        "public": public,
+        "expires_at": expires_at,
+        "requires_sms": requires_sms,
+    }
+    record("action.prepared", action_id=action_id, tool_name=kind,
+           execution_status="awaiting_confirmation", validation_result="passed")
+    return deepcopy(public)
+
+
+def prepare_pending_action(tool_name: str, arguments: dict) -> dict:
+    """Validate a proposed assistant write and store it without changing bank state."""
+    _guard()
+    if not isinstance(arguments, dict):
+        raise PaymentError(422, "Проверьте параметры действия.")
+    bank = _session_bank()
+
+    if tool_name == "propose_payment":
+        counterparty = find_counterparty(str(arguments.get("counterparty", "")))
+        if counterparty is None:
+            raise PaymentError(422, "Укажите контрагента из справочника.")
+        amount = _agent_amount_minor(arguments.get("amount"), arguments.get("currency", "BYN"))
+        if arguments.get("currency", "BYN") != "BYN":
+            raise PaymentError(422, "Платёж контрагенту доступен в BYN.")
+        purpose = str(arguments.get("purpose", "")).strip()
+        _validate_payment(amount, purpose)
+        minimum_remaining = _agent_nonnegative_minor(arguments.get("minimum_remaining", 0))
+        _check_funds(amount, minimum_remaining)
+        warnings = _payment_risk_warnings(counterparty, amount)
+        for payment in bank.payments:
+            if (
+                payment["status"] in ("awaiting", "draft")
+                and payment["name"] == counterparty["name"]
+                and payment["amount_minor"] == amount
+                and payment["purpose"].casefold() == purpose.casefold()
+            ):
+                warnings.append("Похоже, такое поручение уже ожидает подписи или оплаты.")
+                break
+        return _agent_pending_action(
+            "payment", "Платёж контрагенту",
+            {"counterparty": counterparty, "amount_minor": amount, "purpose": purpose,
+             "minimum_remaining": minimum_remaining},
+            _agent_action_parameters(
+                Контрагент=counterparty["name"], Счёт=counterparty["reference"],
+                УНП=counterparty["unp"], Сумма=format_amount(amount),
+                Назначение=purpose, Резерв=format_amount(minimum_remaining) if minimum_remaining else None,
+            ),
+            warnings=warnings, requires_sms=True,
+        )
+
+    if tool_name == "propose_transfer":
+        if arguments.get("operation", "transfer") == "set_minimum_balance":
+            amount = _agent_nonnegative_minor(arguments.get("amount"))
+            return _agent_pending_action(
+                "minimum_balance", "Изменение минимального остатка",
+                {"minimum_balance_minor": amount, "expected_minimum": bank.minimum_balance_minor},
+                _agent_action_parameters(
+                    Счёт=bank.account["label"], Текущий_порог=format_amount(bank.minimum_balance_minor),
+                    Новый_порог=format_amount(amount),
+                ),
+            )
+        source = _agent_account(str(arguments.get("from_account", "")))
+        destination = _agent_account(str(arguments.get("to_account", "")))
+        if source["reference"] == destination["reference"]:
+            raise PaymentError(422, "Выберите разные счета.")
+        amount = _agent_amount_minor(arguments.get("amount"), source["currency"])
+        if amount > source["balance_minor"]:
+            raise PaymentError(409, f"На счёте доступно {format_amount(source['balance_minor'])} {source['currency']}.")
+        received, rate = _convert_minor(amount, source["currency"], destination["currency"])
+        return _agent_pending_action(
+            "transfer", "Перевод между своими счетами",
+            {"from_reference": source["reference"], "to_reference": destination["reference"],
+             "amount_minor": amount},
+            _agent_action_parameters(
+                Откуда=f"{source['label']} · {source['currency']}",
+                Куда=f"{destination['label']} · {destination['currency']}",
+                Сумма=format_amount(amount).replace("BYN", source["currency"]),
+                Зачисление=format_amount(received).replace("BYN", destination["currency"]),
+                Курс=rate,
+            ),
+            requires_sms=True,
+        )
+
+    if tool_name == "propose_payroll_change":
+        operation = arguments.get("operation")
+        if bank.payroll["status"] == "awaiting":
+            raise PaymentError(409, "Нельзя менять сотрудников, пока реестр ожидает подписи.")
+        if operation == "submit_registry":
+            employees = [row for row in bank.payroll["employees"] if row.get("included", True)]
+            total = sum(row["amount_minor"] for row in employees)
+            if not employees or total <= 0:
+                raise PaymentError(409, "В реестре нет сотрудников с положительной суммой к выплате.")
+            _check_funds(total)
+            return _agent_pending_action(
+                "payroll", bank.payroll["registry"],
+                {"operation": operation},
+                _agent_action_parameters(
+                    Реестр=bank.payroll["registry"], Сотрудников=len(employees),
+                    К_выплате=format_amount(total), Остаток=format_amount(bank.account["balance_minor"] - total),
+                ),
+                warnings=["Списание произойдёт только после подтверждения по СМС."],
+                requires_sms=True,
+            )
+        if operation == "update_employee":
+            employee = _agent_employee(str(arguments.get("employee", "")))
+            fields = {}
+            for name in ("base_amount", "bonus_amount", "deduction_amount"):
+                if name in arguments:
+                    fields[name.replace("_amount", "_minor")] = _agent_nonnegative_minor(arguments[name])
+            if "pay_type" in arguments:
+                fields["pay_type"] = str(arguments["pay_type"]).strip()
+            if not fields:
+                raise PaymentError(422, "Укажите, какие данные сотрудника изменить.")
+            projected = {
+                "base_minor": fields.get("base_minor", employee["base_minor"]),
+                "bonus_minor": fields.get("bonus_minor", employee["bonus_minor"]),
+                "deduction_minor": fields.get("deduction_minor", employee["deduction_minor"]),
+            }
+            if projected["base_minor"] + projected["bonus_minor"] - projected["deduction_minor"] <= 0:
+                raise PaymentError(422, "Итоговая выплата сотруднику должна быть положительной.")
+            return _agent_pending_action(
+                "payroll_change", "Изменение данных сотрудника",
+                {"operation": operation, "employee_id": employee["id"], "fields": fields},
+                _agent_action_parameters(
+                    Сотрудник=employee["name"],
+                    **{label: format_amount(fields[key]) if key.endswith("_minor") else fields[key]
+                       for key, label in (("base_minor", "Оклад"), ("bonus_minor", "Премия"),
+                                          ("deduction_minor", "Удержание"), ("pay_type", "Схема оплаты"))
+                       if key in fields},
+                ),
+            )
+        if operation == "add_employee":
+            required = ("name", "payout_account", "hire_date", "base_amount")
+            if any(not arguments.get(key) for key in required):
+                raise PaymentError(422, "Для нового сотрудника укажите ФИО, счёт, дату приёма и оклад.")
+            try:
+                date.fromisoformat(str(arguments["hire_date"]))
+            except ValueError as error:
+                raise PaymentError(422, "Укажите дату приёма в формате ГГГГ-ММ-ДД.") from error
+            employee = {
+                "name": str(arguments["name"]).strip(),
+                "payout_account": str(arguments["payout_account"]).strip(),
+                "hire_date": str(arguments["hire_date"]),
+                "position": str(arguments.get("position", "Сотрудник")).strip(),
+                "department": str(arguments.get("department", "Не указан")).strip(),
+                "pay_type": str(arguments.get("pay_type", "Оклад")).strip(),
+                "base_minor": _agent_amount_minor(arguments["base_amount"]),
+                "bonus_minor": int(_agent_amount_minor(arguments["bonus_amount"])) if arguments.get("bonus_amount") else 0,
+                "deduction_minor": int(_agent_amount_minor(arguments["deduction_amount"])) if arguments.get("deduction_amount") else 0,
+                "note": str(arguments.get("note", "")).strip(),
+                "included": True,
+            }
+            if employee["base_minor"] + employee["bonus_minor"] - employee["deduction_minor"] <= 0:
+                raise PaymentError(422, "Итоговая выплата сотруднику должна быть положительной.")
+            if not re.fullmatch(r"DEMO-BYN-\d{4,12}", employee["payout_account"]):
+                raise PaymentError(422, "Проверьте реквизит счёта сотрудника.")
+            return _agent_pending_action(
+                "payroll_change", "Добавление сотрудника в реестр",
+                {"operation": operation, "employee": employee},
+                _agent_action_parameters(
+                    Сотрудник=employee["name"], Счёт=employee["payout_account"],
+                    Оклад=format_amount(employee["base_minor"]),
+                    Премия=format_amount(employee["bonus_minor"]),
+                    Удержание=format_amount(employee["deduction_minor"]),
+                ),
+            )
+        raise PaymentError(422, "Выберите изменение сотрудника, добавление или отправку реестра.")
+
+    if tool_name == "propose_card_action":
+        operation = arguments.get("operation")
+        card = _agent_card(str(arguments.get("card", "")))
+        if operation == "set_limit":
+            if "limit" not in arguments:
+                raise PaymentError(422, "Укажите новый лимит карты.")
+            limit = _agent_nonnegative_minor(arguments["limit"])
+            return _agent_pending_action(
+                "card_action", "Изменение лимита корпоративной карты",
+                {"operation": operation, "card_id": card["id"], "expected_limit": card["limit_minor"],
+                 "limit_minor": limit},
+                _agent_action_parameters(
+                    Карта=f"{card['title']} {card['number']}", Владелец=card["holder"],
+                    Лимит=format_amount(card["limit_minor"]) + " → " + format_amount(limit),
+                ),
+                requires_sms=True,
+            )
+        expected = "Активна" if operation == "block" else "Заблокирована"
+        desired = "Заблокирована" if operation == "block" else "Активна"
+        if operation not in ("block", "unblock") or card["status"] != expected:
+            raise PaymentError(409, f"Текущий статус карты: {card['status'].casefold()}.")
+        return _agent_pending_action(
+            "card_action", "Блокировка карты" if operation == "block" else "Разблокировка карты",
+            {"operation": operation, "card_id": card["id"], "expected_status": expected},
+            _agent_action_parameters(
+                Карта=f"{card['title']} {card['number']}", Владелец=card["holder"],
+                Статус=f"{expected} → {desired}",
+            ),
+            requires_sms=True,
+        )
+
+    if tool_name == "propose_credit_or_deposit":
+        operation = arguments.get("operation")
+        if operation == "credit_payment":
+            token = str(arguments.get("product", "")).casefold()
+            credit = next((item for item in bank.credits
+                           if token in (item["id"].casefold(), item["product"].casefold())
+                           or token in item["product"].casefold()), None)
+            if not credit:
+                raise PaymentError(422, "Уточните кредит по названию или номеру.")
+            amount = int(_agent_amount_minor(arguments["amount"])) if arguments.get("amount") else min(
+                credit["next_payment_minor"], credit["outstanding_minor"],
+            )
+            if credit["status"] != "Действующий" or amount > credit["outstanding_minor"]:
+                raise PaymentError(409, "Проверьте статус кредита и сумму платежа.")
+            _check_funds(amount)
+            return _agent_pending_action(
+                "credit_or_deposit", "Платёж по кредиту",
+                {"operation": operation, "credit_id": credit["id"], "amount_minor": amount,
+                 "expected_outstanding": credit["outstanding_minor"]},
+                _agent_action_parameters(
+                    Кредит=credit["product"], Номер=credit["id"], Сумма=format_amount(amount),
+                    Остаток_после=format_amount(credit["outstanding_minor"] - amount),
+                ),
+                requires_sms=True,
+            )
+        if operation == "open_deposit":
+            token = str(arguments.get("product", "")).casefold()
+            offer = next((item for item in DEPOSIT_OFFERS
+                          if token in (item["id"].casefold(), item["title"].casefold())
+                          or token in item["title"].casefold()), None)
+            if not offer:
+                raise PaymentError(422, "Уточните программу депозита.")
+            if "amount" not in arguments:
+                raise PaymentError(422, "Укажите сумму депозита.")
+            amount = _agent_amount_minor(arguments["amount"])
+            create_deposit_minimums = {"stable": 500000, "flexible": 100000, "partner": 2000000, "savings": 50000}
+            if amount < create_deposit_minimums[offer["id"]]:
+                raise PaymentError(422, "Сумма меньше минимальной для выбранной программы.")
+            _check_funds(amount)
+            return _agent_pending_action(
+                "credit_or_deposit", "Открытие депозита",
+                {"operation": operation, "offer_id": offer["id"], "amount_minor": amount,
+                 "expected_balance": bank.account["balance_minor"]},
+                _agent_action_parameters(
+                    Программа=offer["title"], Сумма=format_amount(amount),
+                    Ставка=offer["rate"], Срок=offer["term"],
+                ),
+                requires_sms=True,
+            )
+        raise PaymentError(422, "Выберите платёж по кредиту или открытие депозита.")
+
+    if tool_name == "propose_directory_or_certificate":
+        operation = arguments.get("operation")
+        if operation == "order_certificate":
+            kind = arguments.get("kind")
+            if kind not in ("tax", "fund"):
+                raise PaymentError(422, "Уточните тип справки: налоговая или ФСЗН.")
+            title = ("Справка об исполнении налоговых обязательств" if kind == "tax"
+                     else "Справка об отсутствии обязательств перед ФСЗН")
+            return _agent_pending_action(
+                "directory_or_certificate", "Заказ справки",
+                {"operation": operation, "kind": kind},
+                _agent_action_parameters(Справка=title),
+            )
+        if operation == "add_counterparty":
+            fields = {
+                "name": str(arguments.get("name", "")).strip(),
+                "unp": str(arguments.get("unp", "")).strip(),
+                "reference": str(arguments.get("account_reference", "")).strip(),
+                "bic": str(arguments.get("bic", "")).strip(),
+                "category": str(arguments.get("category", "Другие списания")).strip(),
+            }
+            if not fields["name"] or not re.fullmatch(r"DEMO-UNP-\d{3,9}", fields["unp"]) \
+                    or not re.fullmatch(r"DEMO-BYN-\d{4,12}", fields["reference"]) \
+                    or not re.fullmatch(r"DEMO-[A-Z0-9]{3,12}", fields["bic"]):
+                raise PaymentError(422, "Для добавления контрагента нужны название и корректные реквизиты.")
+            if any(row["unp"] == fields["unp"] or row["reference"] == fields["reference"]
+                   for row in bank.counterparties.values()):
+                raise PaymentError(409, "Контрагент с таким УНП или счётом уже есть в справочнике.")
+            return _agent_pending_action(
+                "directory_or_certificate", "Добавление контрагента",
+                {"operation": operation, "counterparty": fields},
+                _agent_action_parameters(
+                    Контрагент=fields["name"], УНП=fields["unp"], Счёт=fields["reference"],
+                    БИК=fields["bic"], Категория=fields["category"],
+                ),
+            )
+        raise PaymentError(422, "Выберите добавление контрагента или заказ справки.")
+
+    raise PaymentError(422, "Неизвестный банковский инструмент записи.")
+
+
+def get_pending_action(action_id: str) -> dict | None:
+    action = _session_bank().pending_actions.get(action_id)
+    if action is None:
+        return None
+    return _agent_public_action(action)
+
+
+def pending_action_requires_sms(action_id: str) -> bool:
+    action = _session_bank().pending_actions.get(action_id)
+    return bool(action and action["requires_sms"])
+
+
+def _get_pending_agent_action(action_id: str) -> dict:
+    _guard()
+    action = _session_bank().pending_actions.get(action_id)
+    if action is None:
+        raise PaymentError(404, "Отложенное действие не найдено.")
+    if datetime.now(timezone.utc) >= action["expires_at"]:
+        del _session_bank().pending_actions[action_id]
+        raise PaymentError(410, "Предпросмотр истёк. Подготовьте новый.")
+    return action
+
+
+def send_pending_action_code(action_id: str) -> dict:
+    from sms import request_code
+    with LOCK:
+        action = _get_pending_agent_action(action_id)
+        if not action["requires_sms"]:
+            raise PaymentError(409, "Для этого действия код из СМС не требуется.")
+        return request_code(action_id)
+
+
+def cancel_pending_action(action_id: str) -> dict:
+    from sms import consume
+    with LOCK:
+        action = _get_pending_agent_action(action_id)
+        del _session_bank().pending_actions[action_id]
+        consume(action_id)
+        record("action.cancelled", action_id=action_id, tool_name=action["kind"],
+               execution_status="cancelled")
+        return {"id": action_id, "status": "cancelled"}
+
+
+def confirm_pending_action(action_id: str, code: str | None = None) -> dict:
+    from sms import check_code, consume
+    with LOCK:
+        action = _get_pending_agent_action(action_id)
+        if action["requires_sms"]:
+            if code is None:
+                raise PaymentError(409, "Запросите и введите код из СМС.")
+            check_code(action_id, code)
+        kind = action["kind"]
+        payload = action["payload"]
+        if kind == "payment":
+            _check_funds(payload["amount_minor"], payload["minimum_remaining"])
+            payment, _ = create_payment_draft(
+                payload["counterparty"], payload["amount_minor"], payload["purpose"],
+                awaiting=True, minimum_remaining=payload["minimum_remaining"],
+            )
+            result = confirm_payment(payment["id"])
+        elif kind == "transfer":
+            source = _account(payload["from_reference"])
+            if source["balance_minor"] < payload["amount_minor"]:
+                raise PaymentError(409, "Остаток счёта изменился. Подготовьте новый перевод.")
+            result = transfer_between_accounts(
+                payload["from_reference"], payload["to_reference"], payload["amount_minor"],
+            )
+        elif kind == "minimum_balance":
+            bank = _session_bank()
+            if bank.minimum_balance_minor != payload["expected_minimum"]:
+                raise PaymentError(409, "Минимальный остаток изменился. Подготовьте новое действие.")
+            bank.minimum_balance_minor = payload["minimum_balance_minor"]
+            record("account.minimum_balance", result="updated",
+                   amount_minor=payload["minimum_balance_minor"])
+            result = {"minimum_balance_minor": bank.minimum_balance_minor}
+        elif kind == "payroll":
+            amount = sum(row["amount_minor"] for row in _session_bank().payroll["employees"] if row.get("included", True))
+            _check_funds(amount)
+            result = submit_payroll_registry()
+        elif kind == "payroll_change":
+            if payload["operation"] == "update_employee":
+                result = update_employee(payload["employee_id"], payload["fields"])
+            else:
+                result = add_employee(payload["employee"])
+        elif kind == "card_action":
+            card = next((row for row in _session_bank().cards if row["id"] == payload["card_id"]), None)
+            if card is None:
+                raise PaymentError(404, "Карта не найдена.")
+            if payload["operation"] == "set_limit":
+                if card["limit_minor"] != payload["expected_limit"]:
+                    raise PaymentError(409, "Лимит карты изменился. Подготовьте новое действие.")
+                result = update_card_limit(card["id"], payload["limit_minor"])
+            else:
+                if card["status"] != payload["expected_status"]:
+                    raise PaymentError(409, "Статус карты изменился. Подготовьте новое действие.")
+                result = toggle_card(card["id"])
+        elif kind == "credit_or_deposit":
+            if payload["operation"] == "credit_payment":
+                credit = next((row for row in _session_bank().credits if row["id"] == payload["credit_id"]), None)
+                if credit is None or credit["outstanding_minor"] != payload["expected_outstanding"]:
+                    raise PaymentError(409, "Остаток кредита изменился. Подготовьте новый платёж.")
+                _check_funds(payload["amount_minor"])
+                result = pay_credit(payload["credit_id"], payload["amount_minor"])
+            else:
+                if _session_bank().account["balance_minor"] != payload["expected_balance"]:
+                    raise PaymentError(409, "Остаток счёта изменился. Подготовьте новый депозит.")
+                result = create_deposit(payload["offer_id"], payload["amount_minor"])
+        elif kind == "directory_or_certificate":
+            if payload["operation"] == "order_certificate":
+                result = order_payroll_certificate(payload["kind"])
+            else:
+                result = add_counterparty(payload["counterparty"])
+        else:
+            raise PaymentError(422, "Неизвестный тип отложенного действия.")
+        del _session_bank().pending_actions[action_id]
+        if action["requires_sms"]:
+            consume(action_id)
+        record("action.completed", action_id=action_id, tool_name=kind,
+               execution_status="completed")
+        return {"id": action_id, "status": "completed", "title": action["public"]["title"],
+                "result": deepcopy(result)}
 
 
 def format_amount(amount_minor: int) -> str:

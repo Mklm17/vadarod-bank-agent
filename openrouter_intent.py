@@ -5,6 +5,7 @@ import math
 import os
 import re
 from contextvars import ContextVar
+from datetime import date
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -132,6 +133,210 @@ TOOL_ALIASES = {
     "execute_payment": "payment_status",
     "clarify": "clarify",
 }
+
+
+def _agent_tool(name: str, description: str, properties: dict, required: tuple[str, ...] = ()) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": list(required),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+AGENT_TOOLS = [
+    _agent_tool("get_accounts_and_rates", "Read all account balances, organization details, and currency rates.", {}),
+    _agent_tool("get_operations_analytics", "Search and calculate statement operations.", {
+        "account_currency": {"type": "string", "enum": ["BYN", "RUB", "EUR", "USD"]},
+        "period_from": {"type": "string", "format": "date"},
+        "period_to": {"type": "string", "format": "date"},
+        "compare_period_from": {"type": "string", "format": "date"},
+        "compare_period_to": {"type": "string", "format": "date"},
+        "counterparty": {"type": "string"},
+        "category": {"type": "string"},
+        "direction": {"type": "string", "enum": ["incoming", "outgoing", "all"]},
+        "mode": {"type": "string", "enum": ["list", "summary", "compare", "top"]},
+        "top_by": {"type": "string", "enum": ["category", "counterparty"]},
+        "record_type": {"type": "string", "enum": ["operations", "payments"]},
+        "status": {"type": "string", "enum": ["draft", "awaiting", "completed", "cancelled"]},
+    }),
+    _agent_tool("get_forecast", "Forecast the balance to month-end and optionally include hypothetical expenses.", {
+        "days": {"type": "integer", "minimum": 1, "maximum": 366},
+        "hypothetical_expenses": {"type": "array", "maxItems": 10, "items": {
+            "type": "object",
+            "properties": {
+                "amount": {"type": "number", "exclusiveMinimum": 0},
+                "currency": {"type": "string", "enum": ["BYN", "RUB", "EUR", "USD"]},
+                "description": {"type": "string", "maxLength": 100},
+                "days_from_now": {"type": "integer", "minimum": 0, "maximum": 366},
+            },
+            "required": ["amount", "description", "days_from_now"],
+            "additionalProperties": False,
+        }},
+    }),
+    _agent_tool("get_payroll_info", "Read employees, salary details, registry status, payroll history, and certificates.", {
+        "employee": {"type": "string"},
+    }),
+    _agent_tool("get_products_and_partners", "Read cards, credits, deposits, programs, and counterparties.", {
+        "section": {"type": "string", "enum": ["all", "cards", "credits", "deposits", "partners"]},
+    }),
+    _agent_tool("propose_payment", "Prepare a payment for explicit user confirmation. Never execute it now.", {
+        "counterparty": {"type": "string"},
+        "amount": {"type": "number", "exclusiveMinimum": 0},
+        "currency": {"type": "string", "enum": ["BYN"]},
+        "purpose": {"type": "string", "minLength": 1, "maxLength": 140},
+        "minimum_remaining": {"type": "number", "minimum": 0},
+    }, ("counterparty", "amount", "purpose")),
+    _agent_tool("propose_transfer", "Prepare an own-account transfer, currency exchange, or minimum-balance change for confirmation.", {
+        "operation": {"type": "string", "enum": ["transfer", "set_minimum_balance"]},
+        "from_account": {"type": "string"},
+        "to_account": {"type": "string"},
+        "amount": {"type": "number", "minimum": 0},
+    }, ("amount",)),
+    _agent_tool("propose_payroll_change", "Prepare an employee or payroll-registry change for confirmation.", {
+        "operation": {"type": "string", "enum": ["update_employee", "add_employee", "submit_registry"]},
+        "employee": {"type": "string"},
+        "base_amount": {"type": "number", "minimum": 0},
+        "bonus_amount": {"type": "number", "minimum": 0},
+        "deduction_amount": {"type": "number", "minimum": 0},
+        "pay_type": {"type": "string"},
+        "name": {"type": "string"},
+        "payout_account": {"type": "string"},
+        "hire_date": {"type": "string", "format": "date"},
+        "position": {"type": "string"},
+        "department": {"type": "string"},
+        "note": {"type": "string"},
+    }, ("operation",)),
+    _agent_tool("propose_card_action", "Prepare a card block, unblock, or limit change for confirmation.", {
+        "operation": {"type": "string", "enum": ["block", "unblock", "set_limit"]},
+        "card": {"type": "string"},
+        "limit": {"type": "number", "minimum": 0},
+    }, ("operation", "card")),
+    _agent_tool("propose_credit_or_deposit", "Prepare a loan payment or deposit opening for confirmation.", {
+        "operation": {"type": "string", "enum": ["credit_payment", "open_deposit"]},
+        "product": {"type": "string"},
+        "amount": {"type": "number", "exclusiveMinimum": 0},
+    }, ("operation", "product")),
+    _agent_tool("propose_directory_or_certificate", "Prepare a counterparty addition or certificate order for confirmation.", {
+        "operation": {"type": "string", "enum": ["add_counterparty", "order_certificate"]},
+        "kind": {"type": "string", "enum": ["tax", "fund"]},
+        "name": {"type": "string"},
+        "unp": {"type": "string"},
+        "account_reference": {"type": "string"},
+        "bic": {"type": "string"},
+        "category": {"type": "string"},
+    }, ("operation",)),
+    _agent_tool("clarify", "Ask one concise question when the request lacks information or is not supported.", {
+        "question": {"type": "string", "minLength": 1, "maxLength": 240},
+    }, ("question",)),
+]
+
+AGENT_SYSTEM_PROMPT = (
+    "Ты банковский помощник. Для фактов вызывай только READ-инструменты, для изменений — только "
+    "propose_* инструменты; WRITE-инструмент создаёт предпросмотр и никогда не меняет состояние "
+    "до отдельного подтверждения пользователя. Используй идентификаторы только из переданной "
+    "сводки банка или результата инструментов. Все числа, суммы, даты, реквизиты и статусы в ответе "
+    "должны подтверждаться результатом вызова инструмента; не вычисляй и не выдумывай их. "
+    "Используй последние сообщения для разрешения местоимений и коротких продолжений, например "
+    "«а теперь за ноябрь», но не переноси параметры из старой темы в новый самостоятельный запрос. "
+    "Если фамилия, счёт или действие неоднозначны, сначала покажи нумерованный список вариантов и "
+    "дождись выбора; не выбирай за пользователя. Для аналитики показывай операции по датам и суммам, "
+    "затем итог; если год не указан и доступны несколько лет, спроси, какой год выбрать. "
+    "Если совпадений нет, сообщи применённые фильтры и предложи изменить их. Если данных недостаточно, "
+    "вызови clarify и задай короткий уточняющий вопрос. "
+    "Для прогноза учитывай только внесённые обязательные платежи: если список пуст, явно назови прогноз "
+    "неполным и не придумывай расходы; предложи дополнить список и пересчитать. "
+    "Для выплаты зарплаты сначала уточни месяц и выбранных сотрудников; рассчитай сумму и отдельно "
+    "спроси, готовить ли предпросмотр. Для перевода при нескольких подходящих счетах списания сначала "
+    "предложи нумерованный выбор. Для кредита и справки сначала перечисли варианты с датой и суммой "
+    "ближайшего платежа или типами справок и дождись выбора. Если контрагент не найден, предложи "
+    "добавить его и запроси реквизиты; не создавай платёж до заполнения и отдельного подтверждения. "
+    "Перед повторным платежом проверь возможный дубль и сначала спроси, готовить ли предпросмотр. "
+    "При общем вопросе об остатке перечисли все счета с валютой и идентификатором. "
+    "При невозможности надёжно разобрать запрос "
+    "попроси повторить его, не подставляя общую заглушку. После вызовов верни строго JSON-объект "
+    '{"reply":"краткий ответ","steps":["что проверено","какие допущения сделаны"]}; '
+    "steps должен быть списком прозрачных шагов. Не включай реквизиты, которых нет в данных."
+)
+
+
+def model_configured() -> bool:
+    return bool(os.environ.get("OPENROUTER_API_KEY", "").strip())
+
+
+def complete_agent(messages: list[dict], *, tool_choice: str = "auto") -> dict | None:
+    response = _completion(
+        AGENT_SYSTEM_PROMPT,
+        "",
+        {"messages": [{"role": "system", "content": AGENT_SYSTEM_PROMPT}, *messages],
+         "tools": AGENT_TOOLS, "tool_choice": tool_choice},
+        900,
+        0,
+    )
+    if response is not None:
+        MODEL_STATUS.set("responded")
+    return response
+
+
+def validate_agent_arguments(name: str, arguments: object) -> bool:
+    tool = next((item["function"] for item in AGENT_TOOLS if item["function"]["name"] == name), None)
+    if tool is None:
+        return False
+
+    def valid(value: object, schema: dict) -> bool:
+        kind = schema.get("type")
+        if kind == "object":
+            if not isinstance(value, dict) or not set(value) <= set(schema.get("properties", {})):
+                return False
+            if not set(schema.get("required", ())) <= set(value):
+                return False
+            return all(valid(item, schema["properties"][key]) for key, item in value.items())
+        if kind == "array":
+            return (
+                isinstance(value, list)
+                and len(value) <= schema.get("maxItems", len(value))
+                and all(valid(item, schema["items"]) for item in value)
+            )
+        if kind == "string":
+            if not isinstance(value, str) or len(value) < schema.get("minLength", 0):
+                return False
+            if len(value) > schema.get("maxLength", len(value)):
+                return False
+            if "enum" in schema and value not in schema["enum"]:
+                return False
+            if schema.get("format") == "date":
+                try:
+                    date.fromisoformat(value)
+                except ValueError:
+                    return False
+            return True
+        if kind == "integer":
+            return (
+                isinstance(value, int) and not isinstance(value, bool)
+                and value >= schema.get("minimum", value)
+                and value <= schema.get("maximum", value)
+            )
+        if kind == "number":
+            return (
+                isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value > schema.get("exclusiveMinimum", float("-inf"))
+                and value >= schema.get("minimum", value)
+                and value <= schema.get("maximum", value)
+            )
+        return False
+
+    try:
+        return valid(arguments, tool["parameters"])
+    except (TypeError, ValueError):
+        return False
 
 # Только общеупотребительные слова, необходимые для сохранения структуры вопроса.
 PUBLIC_WORDS = frozenset("""
@@ -393,7 +598,7 @@ def compose_tool_response(
         "tool_result": sanitized_result,
     }
     instructions = (
-        "Ты формулируешь краткий ответ пользователю банковского демо. "
+        "Ты формулируешь краткий ответ пользователю кабинета СберБизнес Беларусь на синтетических данных. "
         "Используй только факты из tool_result, не выполняй расчёты и не добавляй новые числа, "
         "даты, операции или реквизиты. Если данных нет, сообщи об этом прямо. "
         "Не предлагай и не выполняй списание; платежи подтверждаются отдельно по СМС."
@@ -411,6 +616,8 @@ def compose_tool_response(
         {}, 256, 0,
     )
     content = response.get("content") if isinstance(response, dict) else None
+    if isinstance(content, str) and re.search(r"<tool_call\b|</tool_call\s*>", content, re.IGNORECASE):
+        return None
     return content.strip() if isinstance(content, str) and content.strip() else None
 
 

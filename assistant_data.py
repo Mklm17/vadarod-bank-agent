@@ -1,4 +1,4 @@
-"""Подбор фактов для помощника из локального снимка демобанка."""
+"""Подбор фактов для помощника из локального банковского состояния."""
 
 import re
 from calendar import monthrange
@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from bank_mock import (
     EXPENSE_RULES, analyze_cashflow_forecast, compare_transactions, counterparty_in_message, format_amount,
-    get_bank_state, get_monthly_forecast_data, get_payments, get_transactions,
+    find_counterparty, get_bank_state, get_monthly_forecast_data, get_payments, get_transactions,
 )
 
 
@@ -162,7 +162,7 @@ def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_da
     alias = counterparty_in_message(clarification) or counterparty_in_message(query)
     terms = [prefix for _, prefixes in EXPENSE_RULES for prefix in prefixes if prefix in query]
     scoped = _currency(query) not in (None, "BYN") or bool(re.search(r"кредит|ипотек", query))
-    unsupported = "Точную сумму долга по данным демобанка определить нельзя: здесь нет реестра счетов поставщиков."
+    unsupported = "Точную сумму долга по банковским данным определить нельзя: здесь нет реестра счетов поставщиков."
     period_filter = " ".join(day.isoformat() for day in period) if period else None
     awaiting_result = get_payments(
         statuses={"awaiting"}, period=period_filter,
@@ -231,6 +231,114 @@ def statement_summary(query: str) -> tuple[str, list[str]]:
     return (
         header + "\n\n" + ("\n".join(lines) or "За этот период в выписке нет операций по выбранным счетам."),
         ["В выписке выбраны проведённые операции за указанный период. Итоги рассчитаны отдельно по валютам."],
+    )
+
+
+def analytics_year_prompt(query: str) -> tuple[dict | None, tuple[str, list[str]] | None]:
+    normalized = query.casefold().replace("ё", "е")
+    if re.search(r"\b20\d{2}\b", normalized) or not re.search(
+        r"\b(?:сколько|заплат\w*|потрат\w*|выписк\w*|операци\w*|списан\w*|платеж\w*)\b",
+        normalized,
+    ):
+        return None, None
+    month_number = next(
+        (index for index, stem in enumerate(MONTHS, 1)
+         if re.search(r"\b" + stem + r"[а-яё]*\b", normalized)),
+        None,
+    )
+    counterparty_alias = counterparty_in_message(query)
+    if month_number is None or counterparty_alias is None:
+        return None, None
+    counterparty = find_counterparty(counterparty_alias)
+    name = counterparty["name"] if counterparty else counterparty_alias
+    incoming = bool(re.search(r"поступлен\w*|зачислен\w*", normalized))
+    outgoing = not incoming and bool(re.search(r"заплат\w*|потрат\w*|списан\w*|расход\w*|платеж\w*", normalized))
+    direction = "incoming" if incoming else "outgoing" if outgoing else "all"
+    rows = get_transactions(counterparty=name, tx_type=None if direction == "all" else direction, limit=500)["transactions"]
+    years = sorted(
+        {int(row["date"][:4]) for row in rows if int(row["date"][5:7]) == month_number},
+        reverse=True,
+    )
+    month_names = (
+        "январь", "февраль", "март", "апрель", "май", "июнь",
+        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+    )
+    month_name = month_names[month_number - 1]
+    if not years:
+        return None, (
+            f"В выписке нет совпадений по контрагенту «{name}» за {month_name} "
+            f"при направлении «{direction}». Можно изменить период или фильтры.",
+            ["Проверены операции по указанному контрагенту и месяцу; совпадений нет."],
+        )
+    flow = {
+        "query": query,
+        "counterparty": name,
+        "month": month_number,
+        "month_name": month_name,
+        "direction": direction,
+        "years": years,
+    }
+    options = "\n".join(f"{index}. {year}" for index, year in enumerate(years, 1))
+    return flow, (
+        f"За какой год показать операции по «{name}» за {month_name}?\n{options}",
+        ["Найдены годы с операциями по выбранному контрагенту и месяцу; период пока не выбран."],
+    )
+
+
+def analytics_year_result(flow: dict, answer: str) -> tuple[str, list[str], dict | None]:
+    choice = re.fullmatch(r"\s*(\d{1,4})\s*[.!]?\s*", answer)
+    selected_year = None
+    if choice:
+        value = int(choice[1])
+        selected_year = flow["years"][value - 1] if 1 <= value <= len(flow["years"]) else (
+            value if value in flow["years"] else None
+        )
+    if selected_year is None:
+        options = "\n".join(f"{index}. {year}" for index, year in enumerate(flow["years"], 1))
+        return (
+            f"Выберите год номером или укажите его полностью:\n{options}",
+            ["Список доступных годов сохранён; банковское состояние не менялось."],
+            flow,
+        )
+    month = flow["month"]
+    start = date(selected_year, month, 1)
+    end = date(selected_year, month, monthrange(selected_year, month)[1])
+    direction = flow["direction"]
+    result = get_transactions(
+        period=f"{start.isoformat()} {end.isoformat()}",
+        counterparty=flow["counterparty"],
+        tx_type=None if direction == "all" else direction,
+        limit=500,
+    )
+    rows = result["transactions"]
+    if not rows:
+        return (
+            f"В выписке нет совпадений по «{flow['counterparty']}» за "
+            f"{flow['month_name']} {selected_year}. Фильтры: {direction}, "
+            f"{start.isoformat()}–{end.isoformat()}. Можно выбрать другой год или изменить фильтры.",
+            ["Проверены операции по выбранному году, месяцу, контрагенту и направлению; совпадений нет."],
+            None,
+        )
+    lines = [
+        f"• {row['date']} — {row['name']}: "
+        f"{'+' if row['amount_minor'] > 0 else '−'}"
+        f"{format_amount(abs(row['amount_minor'])).replace('BYN', row['currency'])}"
+        for row in rows
+    ]
+    totals = result["totals"]
+    totals_text = "\n".join(
+        f"Итого {code}: поступило {_money(values['incoming_minor'], code)}, "
+        f"списано {_money(values['outgoing_minor'], code)}."
+        for code, values in totals.items()
+    )
+    return (
+        f"Операции за {flow['month_name']} {selected_year} по «{flow['counterparty']}»:\n"
+        + "\n".join(lines) + "\n\n" + totals_text,
+        [
+            f"Показаны проведённые операции за {start.isoformat()}–{end.isoformat()}.",
+            "Итоги рассчитаны из строк выписки отдельно по валютам.",
+        ],
+        None,
     )
 
 
@@ -327,7 +435,7 @@ def _accounts(accounts: list[dict]) -> str:
     return "\n".join(
         f"• {item['label']} {item['reference']} — {_money(item['balance_minor'], item['currency'])}"
         for item in accounts
-    ) or "Счета с такими параметрами в демобанке отсутствуют."
+    ) or "Счета с такими параметрами отсутствуют."
 
 
 def forecast_reply() -> tuple[str, list[str]]:
@@ -340,7 +448,7 @@ def forecast_reply() -> tuple[str, list[str]]:
     if not debts:
         reserve_text = f" Установлен минимальный остаток {format_amount(reserve)}." if reserve else ""
         return (
-            f"Сейчас доступно {format_amount(balance)}. В демокалендаре до {end} нет будущих списаний, "
+            f"Сейчас доступно {format_amount(balance)}. В календаре обязательств до {end} нет будущих списаний, "
             "поэтому проверить, хватит ли денег на все расходы, по этим данным нельзя." + reserve_text,
             steps,
         )
@@ -373,7 +481,9 @@ def forecast_scenario_arguments(query: str) -> dict:
         days = 14
     else:
         day_match = re.search(r"через\s+(\d{1,3})\s+дн", normalized)
-        days = min(366, int(day_match[1]) + 1) if day_match else 30
+        days = min(366, int(day_match[1]) + 1) if day_match else (
+            monthrange(today.year, today.month)[1] - today.day + 1
+        )
 
     amount_pattern = re.compile(
         rf"(?P<amount>{AMOUNT_NUMBER})(?:\s*(?P<currency>byn|rub|eur|usd|руб\w*|евро|доллар\w*))?",
@@ -462,8 +572,13 @@ def format_cashflow_scenario(result: dict) -> tuple[str, list[str]]:
             f"{item['date']} — {item['name']}: {format_amount(item['amount_minor'])}."
             for item in result["scheduled"]
         )
+    elif result["obligations_configured"]:
+        facts.append("В списке обязательных платежей на этот период нет совпадений.")
     else:
-        facts.append("В календаре на этот период обязательных списаний нет.")
+        facts.append(
+            "Список обязательных платежей на этот месяц пуст: прогноз неполный, "
+            "расходы не добавлялись автоматически."
+        )
     if result["hypothetical_expenses"]:
         facts.append(
             f"Гипотетические расходы: {format_amount(result['hypothetical_total_minor'])} в эквиваленте BYN."
@@ -492,13 +607,15 @@ def format_cashflow_scenario(result: dict) -> tuple[str, list[str]]:
         + "\n".join("• " + item for item in assumptions)
     )
     steps = [
-        "Сверены остатки всех счетов и приведены к BYN по демонстрационным условиям обмена.",
-        "Вычтены обязательные списания из календаря демобанка.",
+        "Сверены остатки всех счетов и приведены к BYN по расчётным условиям обмена.",
+        "Проверен список обязательных платежей, внесённых на этот месяц.",
         f"Учтены гипотетические расходы: {len(result['hypothetical_expenses'])}.",
         "Сравнен расчётный остаток с нулём и безопасным порогом.",
     ]
     steps.extend("Предупреждение: " + warning for warning in result["warnings"])
     steps.extend("Допущение: " + assumption for assumption in assumptions)
+    if not result["obligations_configured"]:
+        steps.append("Список обязательных платежей не настроен; расчёт не включает неизвестные расходы.")
     return reply, steps
 
 
@@ -580,12 +697,12 @@ def read_account_data(
             f"Реквизиты основного счёта: {account['owner']}, {account['reference']}, "
             f"валюта {account['currency']}."
         )
-        steps.append("Реквизиты взяты из данных основного счёта демобанка.")
+        steps.append("Реквизиты взяты из данных основного счёта.")
     elif overview or asks_accounts or (asks_balance and not asks_rates):
         if overview:
             facts.append(f"Владелец: {bank['account']['owner']}.")
         facts.append(_accounts(accounts))
-        steps.append("Проверены доступные счета и остатки в демобанке.")
+        steps.append("Проверены доступные счета и остатки.")
     if overview or asks_payments:
         statuses = {
             "awaiting": r"на подписи|ожида",
@@ -734,6 +851,6 @@ def read_account_data(
         facts.append("\n".join(
             f"• {item['units']} {item['currency']} — покупка {item['buy']} BYN, продажа {item['sell']} BYN."
             for item in rates
-        ) or "Демонстрационного курса для этой валюты нет.")
-        steps.append("Использована таблица демонстрационных курсов в BYN.")
+        ) or "Курс для этой валюты не указан.")
+        steps.append("Использована таблица курсов обмена в BYN.")
     return "\n\n".join(fact for fact in facts if fact), steps

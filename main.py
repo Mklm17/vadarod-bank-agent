@@ -23,13 +23,15 @@ from bank_actions import cancel_action, confirm_action, prepare_payroll, prepare
 from assistant_data import (
     AMOUNT_FOLLOWUP, AVAILABLE_MONTHS_QUERY, COMPARE_QUERY, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING,
     SUMMARY_QUERY, TOP_SPENDING_QUERY, ListedBankItem, OperationFilters, compare_statement_periods,
-    available_operation_months, operation_followup, query_amount, read_account_data, statement_period, statement_summary,
+    analytics_year_prompt, analytics_year_result, available_operation_months, operation_followup,
+    query_amount, read_account_data, statement_period, statement_summary,
     supplier_payment_evidence, top_statement_expenses,
 )
 from bank_mock import (
     ACTIVE_BANK,
     BankUnavailable,
     PaymentError,
+    add_monthly_obligation,
     add_counterparty,
     add_employee,
     cancel_payment,
@@ -41,10 +43,16 @@ from bank_mock import (
     find_counterparty,
     find_bank_session,
     get_bank_state,
+    get_monthly_forecast_data,
+    get_pending_action,
+    format_amount,
     repeat_payment,
     register_bank_session,
     order_payroll_certificate,
+    cancel_pending_action,
+    confirm_pending_action,
     pay_credit,
+    send_pending_action_code,
     set_failure_mode,
     submit_payroll_registry,
     submit_payment,
@@ -56,7 +64,8 @@ from bank_mock import (
 )
 from llm import (
     GENERIC_RECIPIENT, HISTORY_PATTERN, PaymentInput, banking_turn, clear_tool_call, last_tool_call,
-    listed_payment_turn, payment_control_turn, payment_conversation,
+    last_tool_calls, listed_payment_turn, payment_control_turn, payment_conversation,
+    universal_agent_turn,
 )
 from knowledge_base import (
     answer as knowledge_answer, answer_payroll_registry, section_of as knowledge_section, snapshot as knowledge_snapshot,
@@ -88,14 +97,55 @@ class ChatContext:
     product_question: str | None = None
     bank_action_id: str | None = None
     history: tuple[tuple[str, str], ...] = ()
-    session_state: tuple[tuple[str, str | None], ...] = ()
+    session_state: tuple[tuple[str, object], ...] = ()
     trace: dict = field(default_factory=dict)
+
+
+def _payroll_employee_selection(message: str, employees: list[dict]) -> list[str] | None:
+    normalized = message.casefold().replace("ё", "е")
+    if re.search(r"\b(?:всем|все|всех|весь\s+список|весь\s+реестр)\b", normalized):
+        return [row["id"] for row in employees if row.get("included", True)]
+    numbers = re.fullmatch(r"\s*(?:сотрудник(?:и)?\s*)?(\d+(?:\s*[,и]\s*\d+)*)\s*[.!]?\s*", normalized)
+    if numbers:
+        selected = {int(value) for value in re.findall(r"\d+", numbers[1])}
+        if selected and selected.issubset({row["number"] for row in employees}):
+            return [row["id"] for row in employees if row["number"] in selected]
+        return None
+    selected = []
+    for row in employees:
+        name = row["name"].casefold().replace("ё", "е")
+        tokens = [token for token in re.findall(r"[а-яё-]+", name) if len(token) > 3]
+        if any(token in normalized for token in tokens):
+            selected.append(row["id"])
+    return selected or None
+
+
+def _payroll_employee_options(employees: list[dict]) -> str:
+    return "\n".join(
+        f"{row['number']}. {row['name']} — {format_amount(row['amount_minor'])}"
+        for row in employees if row.get("included", True)
+    )
 
 
 load_dotenv(Path(__file__).with_name(".env"), override=False)
 app = FastAPI(title="VADAROD Bank Agent")
 CHAT_CONTEXT: OrderedDict[tuple[str, UUID], ChatContext] = OrderedDict()
 CHAT_LOCK = Lock()
+
+
+def _clear_chat_action(action_id: str) -> None:
+    with CHAT_LOCK:
+        for key, context in tuple(CHAT_CONTEXT.items()):
+            if context.bank_action_id != action_id:
+                continue
+            session_state = dict(context.session_state)
+            session_state.pop("pending_action", None)
+            CHAT_CONTEXT[key] = replace(
+                context,
+                bank_action_id=None,
+                session_state=tuple(session_state.items()),
+            )
+
 
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 PUBLIC_DEMO = os.environ.get("VADAROD_PUBLIC") == "1"
@@ -111,7 +161,7 @@ async def audit_context(request: Request, call_next):
         request.headers.get("sec-fetch-site") == "cross-site"
         or origin is not None and origin != f"https://{request.headers.get('host')}"
     ):
-        return JSONResponse(status_code=403, content={"detail": "Откройте демобанк на исходной странице."},
+        return JSONResponse(status_code=403, content={"detail": "Откройте банковский кабинет в исходной вкладке."},
                             headers={"Cache-Control": "no-store"})
     raw = request.headers.get("x-demo-session", "")
     session = raw if SESSION_PATTERN.fullmatch(raw) else "anonymous"
@@ -123,7 +173,7 @@ async def audit_context(request: Request, call_next):
             active_bank = find_bank_session(session)
             if active_bank is None and path.startswith("/api/"):
                 return JSONResponse(
-                    status_code=401, content={"detail": "Демосессия закончилась. Обновите страницу."},
+                    status_code=401, content={"detail": "Сессия истекла. Обновите страницу."},
                     headers={"Cache-Control": "no-store"},
                 )
             if active_bank is None:
@@ -138,7 +188,7 @@ async def audit_context(request: Request, call_next):
     if (expected_revision and active_bank and request.method == "POST"
             and path.startswith("/api/payments/") and expected_revision != active_bank.revision):
         return JSONResponse(
-            status_code=412, content={"detail": "Демобанк обновился. Откройте актуальное поручение в «Расчётах»."},
+            status_code=412, content={"detail": "Данные обновились. Откройте актуальное поручение в «Расчётах»."},
             headers={"Cache-Control": "no-store"},
         )
     bank_token = ACTIVE_BANK.set(active_bank)
@@ -178,6 +228,7 @@ class ChatResponse(BaseModel):
     trace: dict = Field(default_factory=dict)
     pending_payment: dict | None = None
     pending_action: dict | None = None
+    forecast: dict | None = None
     cancelled_action_id: str | None = None
     bank_state: dict
     sources: list[str] = Field(default_factory=list)
@@ -199,8 +250,18 @@ class PaymentRequest(BaseModel):
     minimum_remaining: Annotated[int, Field(strict=True, ge=0, le=99999999999)] = 0
 
 
+class ForecastObligationRequest(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    amount_minor: Annotated[int, Field(strict=True, ge=1, le=99999999999)]
+    due_day: Annotated[int, Field(strict=True, ge=1, le=31)]
+
+
 class ConfirmRequest(BaseModel):
     code: Annotated[str, StringConstraints(pattern=r"^[0-9]{4}$")]
+
+
+class ActionConfirmRequest(BaseModel):
+    code: Annotated[str, StringConstraints(pattern=r"^[0-9]{4}$")] | None = None
 
 
 class FailureRequest(BaseModel):
@@ -379,6 +440,16 @@ def preview_payroll(request: PayrollRequest) -> dict:
     return prepare_payroll(request.period)
 
 
+@app.post("/api/forecast/obligations", status_code=201)
+def create_forecast_obligation(request: ForecastObligationRequest) -> dict:
+    obligation = add_monthly_obligation(request.name, request.amount_minor, request.due_day)
+    return {
+        "obligation": obligation,
+        "forecast": get_monthly_forecast_data(),
+        "bank_state": get_bank_state(),
+    }
+
+
 @app.post("/api/actions/product", status_code=201)
 def preview_product(request: ProductRequest) -> dict:
     return prepare_product_action(ProductOrder(**request.model_dump()))
@@ -386,16 +457,29 @@ def preview_product(request: ProductRequest) -> dict:
 
 @app.post("/api/actions/{action_id}/sms")
 def action_sms(action_id: str) -> dict:
+    if get_pending_action(action_id) is not None:
+        return send_pending_action_code(action_id)
     return send_action_code(action_id)
 
 
 @app.post("/api/actions/{action_id}/confirm")
-def action_confirm(action_id: str, request: ConfirmRequest) -> dict:
-    return confirm_action(action_id, request.code)
+def action_confirm(action_id: str, request: ActionConfirmRequest | None = None) -> dict:
+    code = request.code if request else None
+    if get_pending_action(action_id) is not None:
+        result = confirm_pending_action(action_id, code)
+        _clear_chat_action(action_id)
+        return {**result, "bank_state": get_bank_state()}
+    if code is None:
+        raise HTTPException(422, "Для этого действия нужен код из СМС.")
+    return confirm_action(action_id, code)
 
 
 @app.post("/api/actions/{action_id}/cancel")
 def action_cancel(action_id: str) -> dict:
+    if get_pending_action(action_id) is not None:
+        result = cancel_pending_action(action_id)
+        _clear_chat_action(action_id)
+        return result
     return cancel_action(action_id)
 
 
@@ -411,9 +495,49 @@ def chat(request: ChatRequest) -> ChatResponse:
         {"role": role, "content": content} for role, content in context.history
     ]
     session_params = dict(context.session_state)
+    payroll_dialog = session_params.get("payroll_dialog")
+    analytics_year_flow = session_params.get("analytics_year_flow")
+    payroll_command = bool(
+        re.search(r"\b(?:зарплат\w*|оплат\w*\s+труда)\b", message.casefold())
+        and re.search(r"\b(?:выплат\w*|перечисл\w*|отправ\w*|подготов\w*)\b", message.casefold())
+    )
+    live_pending_action = get_pending_action(context.bank_action_id) if context.bank_action_id else None
+    if live_pending_action:
+        session_params["pending_action"] = live_pending_action
+    else:
+        session_params.pop("pending_action", None)
+    direct_analytics_reply = None
+    numeric_choice = bool(re.fullmatch(r"\s*\d{1,4}\s*[.!]?\s*", message))
+    if analytics_year_flow and numeric_choice:
+        direct_analytics_reply = analytics_year_result(analytics_year_flow, message)
+        analytics_year_flow = direct_analytics_reply[2]
+        agent_result = (direct_analytics_reply[0], direct_analytics_reply[1], None)
+    else:
+        if analytics_year_flow:
+            analytics_year_flow = None
+            session_params.pop("analytics_year_flow", None)
+        new_flow, prompt_result = analytics_year_prompt(message)
+        if new_flow is not None or prompt_result is not None:
+            analytics_year_flow = new_flow
+            direct_analytics_reply = prompt_result
+            agent_result = (prompt_result[0], prompt_result[1], None)
+        else:
+            agent_result = None
     resolved = message
     tool_call = None
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
+    action_reply = bool(
+        (context.bank_action_id or context.approval_id or payroll_dialog)
+        and re.fullmatch(
+            r"(?:да|нет|(?:да,?\s+)?(?:подтверждаю|подтверди(?: плат[её]ж)?|согласен|согласна)|"
+            r"нет,?\s+не надо|не подтверждаю|не отправляй|отмени действие)[.?!]?",
+            message.casefold(),
+        )
+    )
+    if not explanation and not action_reply and not payroll_dialog and not payroll_command and agent_result is None:
+        agent_result = universal_agent_turn(message, recent_messages, session_params)
+    if agent_result is not None:
+        tool_call = last_tool_call()
     history = None
     reconciliation = False
     pending_action = None
@@ -429,7 +553,7 @@ def chat(request: ChatRequest) -> ChatResponse:
             with CHAT_LOCK:
                 CHAT_CONTEXT[conversation] = replace(
                     context,
-                    history=(*context.history, ("user", message), ("assistant", reply))[-12:],
+                    history=(*context.history, ("user", message), ("assistant", reply))[-10:],
                 )
     else:
         resolved = message
@@ -462,13 +586,19 @@ def chat(request: ChatRequest) -> ChatResponse:
                 filters_error = str(error)
         payroll_details = bool(context.payroll and re.fullmatch(r"(?:открой\s+)?(?:зарплатный\s+)?реестр[?.!]?", query))
         payroll_to_payment = bool(context.payroll and re.fullmatch(r"(?:оформи\s+)?обычн\w*\s+(?:поручение|плат[её]ж)[?.!]?", query))
-        payroll = bool(re.search(r"\bзарплат\w*|\bоплат\w*\s+труда\b", query)) or payroll_details
+        payroll_dialog = session_params.get("payroll_dialog")
+        payroll = bool(re.search(r"\bзарплат\w*|\bоплат\w*\s+труда\b", query)) or payroll_details or bool(payroll_dialog)
+        payroll_command = bool(
+            payroll and re.search(r"\b(?:выплат\w*|перечисл\w*|отправ\w*|подготов\w*)\b", query)
+        )
         payroll_batch = (payroll or context.payroll) and bool(re.search(
             r"\b(?:(?:всем|всех)\s+(?:сотрудник\w*|работник\w*)|весь\s+(?:штат|реестр)\b)", query,
         ))
         payroll_request = (
             payroll_batch and bool(re.search(r"\b(?:выплат\w*|перечисл\w*|переведи\w*|отправ\w*|подготов\w*)\b", query))
             or context.payroll_period_needed and date_followup
+            or payroll_command
+            or bool(payroll_dialog)
         )
         payroll_period_needed = False
         payroll_batch = payroll_batch or payroll_request
@@ -526,15 +656,28 @@ def chat(request: ChatRequest) -> ChatResponse:
         guided_reply = None
         if declined and context.bank_action_id:
             try:
-                cancelled = cancel_action(context.bank_action_id)
+                cancelled = (
+                    cancel_pending_action(context.bank_action_id)
+                    if live_pending_action else cancel_action(context.bank_action_id)
+                )
                 cancelled_action_id = cancelled["id"]
-                guided_reply = ("Предпросмотр отменён. Изменений в демобанке нет.", [])
+                guided_reply = ("Предпросмотр отменён. Изменений нет.", [])
             except PaymentError as error:
                 guided_reply = (str(error), [])
             reconciliation_query = None
         elif approval_requested and context.bank_action_id:
             bank_action_id = context.bank_action_id
-            guided_reply = ("Получите демокод и подтвердите действие в его карточке.", [])
+            guided_reply = ("Получите код из СМС и подтвердите действие в его карточке.", [])
+            reconciliation_query = None
+        elif agent_result is not None:
+            reply, steps, pending_action = agent_result
+            guided_reply = (reply, steps)
+            action_source = {
+                "payment": "payments", "transfer": "overview",
+                "payroll": "payroll", "payroll_change": "payroll",
+                "card_action": "products", "credit_or_deposit": "products",
+                "directory_or_certificate": "services",
+            }.get(pending_action["type"]) if pending_action else None
             reconciliation_query = None
         elif declined:
             consume(context.approval_id)
@@ -567,7 +710,7 @@ def chat(request: ChatRequest) -> ChatResponse:
                 try:
                     pending_action = prepare_product_action(product.order)
                     guided_reply = ("Предпросмотр готов. Проверьте условия и подтвердите действие в карточке.",
-                                    ["Демобанк проверил параметры и рассчитал последствия. Изменений пока нет."])
+                                    ["Проверены параметры и рассчитаны последствия. Изменений пока нет."])
                 except PaymentError as error:
                     guided_reply = (str(error), [])
         elif payroll_to_payment:
@@ -575,22 +718,66 @@ def chat(request: ChatRequest) -> ChatResponse:
                             ["Обычное поручение оформляется отдельно от зарплатного реестра."], None, PaymentInput())
             reply, steps, pending, payment_input = payment_turn
             reconciliation_query = None
-        elif payroll_batch or payroll_details:
+        elif payroll_batch or payroll_details or payroll_dialog:
             text, payroll_steps = answer_payroll_registry(get_bank_state(), query)
             if payroll_request and re.search(r"\bесли\b|\b(?:но\s+)?оставь\b", query):
-                text = ("Автоматическая проверка учитывает только обязательства из демокалендаря. "
+                text = ("Автоматическая проверка учитывает только обязательства из календаря платежей. "
                         "Установите нужный минимальный остаток в разделе «Деньги и события», "
                         "затем запросите зарплату за нужный месяц.")
             elif payroll_request:
                 try:
-                    period = statement_period(query)
-                    if period and period[0].day == 1 and period[0].strftime("%Y-%m") == period[1].strftime("%Y-%m"):
-                        pending_action = prepare_payroll(period[0].strftime("%Y-%m"))
-                        text = "Подготовил предпросмотр выплаты. Проверьте работников, суммы и остаток перед подтверждением."
-                        payroll_steps.append("Проверены демореквизиты, общая сумма, история зарплат, остаток и известные обязательства.")
+                    employees = get_bank_state()["payroll"]["employees"]
+                    dialog = payroll_dialog or {}
+                    if dialog.get("stage") == "confirm_preview":
+                        if re.fullmatch(r"(?:да|подготовь|подготовить|готовь)[.!?]?", query):
+                            pending_action = prepare_payroll(
+                                dialog["period"], employee_ids=dialog["employee_ids"],
+                            )
+                            payroll_dialog = None
+                            text = "Подготовил предпросмотр. Проверьте выбранных сотрудников, суммы и остаток; выплата произойдёт только после СМС-подтверждения."
+                            payroll_steps.append("Проверены период, выбранные сотрудники, реквизиты, итоговая сумма, остаток и известные обязательства.")
+                        elif re.fullmatch(r"(?:нет|не надо|отмена|отмени)[.!?]?", query):
+                            payroll_dialog = None
+                            text = "Хорошо, предпросмотр зарплаты не создавал."
+                        else:
+                            payroll_dialog = dialog
+                            text = "Подготовить предпросмотр зарплаты? Ответьте «да» или «нет»."
                     else:
-                        text += " За какой месяц подготовить выплату всему списку?"
-                        payroll_period_needed = True
+                        try:
+                            selected_period = statement_period(query)
+                        except ValueError:
+                            selected_period = None
+                        period_key = (
+                            selected_period[0].strftime("%Y-%m")
+                            if selected_period and selected_period[0].day == 1
+                            and selected_period[0].strftime("%Y-%m") == selected_period[1].strftime("%Y-%m")
+                            else dialog.get("period")
+                        )
+                        employee_ids = _payroll_employee_selection(query, employees) or dialog.get("employee_ids")
+                        if not period_key:
+                            payroll_dialog = {"stage": "collect", "employee_ids": employee_ids}
+                            text = "За какой месяц подготовить зарплату и каким сотрудникам? Можно ответить, например: «за ноябрь 2026, всем»."
+                            payroll_period_needed = True
+                        elif not employee_ids:
+                            payroll_dialog = {"stage": "collect", "period": period_key}
+                            text = (
+                                f"За {period_key} выберите сотрудников по номерам или фамилиям, либо ответьте «всем»:\n"
+                                + _payroll_employee_options(employees)
+                            )
+                            payroll_period_needed = True
+                        else:
+                            selected_rows = [row for row in employees if row["id"] in employee_ids]
+                            total_minor = sum(row["amount_minor"] for row in selected_rows)
+                            payroll_dialog = {
+                                "stage": "confirm_preview", "period": period_key,
+                                "employee_ids": [row["id"] for row in selected_rows],
+                            }
+                            text = (
+                                f"Реестр за {period_key}: сотрудников — {len(selected_rows)}, "
+                                f"итого — {format_amount(total_minor)}.\n"
+                                "Подготовить предпросмотр? Само списание потребует отдельного подтверждения по СМС."
+                            )
+                            payroll_steps.append("Сумма рассчитана по выбранным строкам зарплатного реестра; выплата пока не создана.")
                 except (PaymentError, ValueError) as error:
                     text = str(error)
                     payroll_period_needed = True
@@ -600,7 +787,7 @@ def chat(request: ChatRequest) -> ChatResponse:
             reconciliation_query = None
         elif payroll:
             guided_reply = (
-                "Понял, речь о зарплате. В демо можно посмотреть зарплатный реестр. "
+                "Понял, речь о зарплате. В кабинете доступен зарплатный реестр. "
                 "Открыть реестр или подготовить обычное поручение известному получателю?",
                 ["Запрос относится к зарплатному реестру."],
             )
@@ -733,6 +920,18 @@ def chat(request: ChatRequest) -> ChatResponse:
             bank_action_id = pending_action["id"]
         if conversation:
             next_state = session_params.copy()
+            if payroll_dialog:
+                next_state["payroll_dialog"] = payroll_dialog
+            else:
+                next_state.pop("payroll_dialog", None)
+            if analytics_year_flow:
+                next_state["analytics_year_flow"] = analytics_year_flow
+            else:
+                next_state.pop("analytics_year_flow", None)
+            if pending_action:
+                next_state["pending_action"] = pending_action
+            elif cancelled_action_id:
+                next_state.pop("pending_action", None)
             normalized_query = query.replace("ё", "е")
             transaction_question = bool(
                 re.search(r"выписк|операци|транзакц|расход|трат|списан|поступлен|оборот|движен", normalized_query)
@@ -766,7 +965,7 @@ def chat(request: ChatRequest) -> ChatResponse:
                 next_state["last_intent"] = "balance"
             if approval_id:
                 next_state["last_draft_id"] = approval_id
-            new_history = (*context.history, ("user", message), ("assistant", reply))[-12:]
+            new_history = (*context.history, ("user", message), ("assistant", reply))[-10:]
             with CHAT_LOCK:
                 CHAT_CONTEXT[conversation] = ChatContext(
                     steps=tuple(steps), lookup=lookup, statement=statement,
@@ -783,6 +982,35 @@ def chat(request: ChatRequest) -> ChatResponse:
                     CHAT_CONTEXT.popitem(last=False)
 
     sources = []
+    agent_calls = [
+        item for item in last_tool_calls()
+        if item["status"] in ("completed", "error", "invalid")
+    ] if agent_result is not None else []
+    if agent_result is not None:
+        routes = {
+            "get_accounts_and_rates": "overview",
+            "get_operations_analytics": "operations",
+            "get_forecast": "overview",
+            "get_payroll_info": "payroll",
+            "get_products_and_partners": "products",
+            "propose_payment": "payments",
+            "propose_transfer": "overview",
+            "propose_payroll_change": "payroll",
+            "propose_card_action": "products",
+            "propose_credit_or_deposit": "products",
+            "propose_directory_or_certificate": "services",
+        }
+        source_routes = []
+        for item in agent_calls:
+            if item["name"] not in routes:
+                continue
+            route = (
+                "services" if item["name"] == "get_products_and_partners"
+                and item["arguments"].get("section") == "partners"
+                else routes[item["name"]]
+            )
+            source_routes.append(route)
+        sources.extend(dict.fromkeys(source_routes))
     kb_section = knowledge_section(steps[0]) if steps else None
     if action_source:
         sources.append(action_source)
@@ -809,6 +1037,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         ):
             if any(keyword in evidence for keyword in keywords):
                 sources.append(route)
+    sources = list(dict.fromkeys(sources))
     if explanation:
         trace = context.trace or {
             "recognized_intent": {"intent": "explain_previous_answer", "parameters": {}, "context_used": True},
@@ -817,7 +1046,10 @@ def chat(request: ChatRequest) -> ChatResponse:
             "assumptions": [],
         }
     else:
-        parameters = dict(tool_call.get("arguments", {})) if tool_call else {}
+        parameters = (
+            dict(agent_calls[-1]["arguments"]) if agent_calls else
+            dict(tool_call.get("arguments", {})) if tool_call else {}
+        )
         for state_key, parameter_key in (
             ("last_period", "period"),
             ("last_counterparty", "counterparty"),
@@ -828,6 +1060,7 @@ def chat(request: ChatRequest) -> ChatResponse:
             if session_params.get(state_key):
                 parameters.setdefault(parameter_key, session_params[state_key])
         intent = (
+            agent_calls[-1]["name"] if agent_calls else
             tool_call["name"] if tool_call else
             "payment_draft" if pending else
             "bank_action" if pending_action else
@@ -840,11 +1073,19 @@ def chat(request: ChatRequest) -> ChatResponse:
             intent = "clarify"
             parameters.setdefault("focus", "task")
         data_source = (
+            agent_calls[-1].get("source") if agent_calls else
             tool_call.get("source") if tool_call else
-            action_source or (sources[0] if sources else "демобанк, данные текущей сессии")
+            action_source or (sources[0] if sources else "банковский кабинет, данные текущей сессии")
         )
         trace_steps = []
-        if tool_call:
+        if agent_calls:
+            trace_steps.extend({
+                "tool": item["name"],
+                "arguments": item["arguments"],
+                "source": item["source"],
+                "status": item["status"],
+            } for item in agent_calls)
+        elif tool_call:
             trace_steps.append({
                 "tool": tool_call["name"],
                 "arguments": tool_call["arguments"],
@@ -889,9 +1130,18 @@ def chat(request: ChatRequest) -> ChatResponse:
             stored_context = CHAT_CONTEXT.get(conversation)
             if stored_context:
                 CHAT_CONTEXT[conversation] = replace(stored_context, trace=trace)
+    bank_state = get_bank_state()
+    intent = trace.get("recognized_intent", {}).get("intent")
+    forecast_info = None
+    if intent in ("scenario_forecast", "get_forecast", "forecast"):
+        forecast_info = {
+            "month": bank_state["forecast_month"],
+            "obligations_configured": bool(bank_state["monthly_obligations"]),
+            "obligations": bank_state["monthly_obligations"],
+        }
     return ChatResponse(
         reply=reply, steps=steps, trace=trace, pending_payment=pending, pending_action=pending_action,
-        cancelled_action_id=cancelled_action_id, bank_state=get_bank_state(),
+        forecast=forecast_info, cancelled_action_id=cancelled_action_id, bank_state=bank_state,
         sources=sources, openrouter_status=MODEL_STATUS.get(),
     )
 

@@ -4,7 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from bank_mock import expense_kind, format_amount, get_bank_state
-from llm import _function_result
+from llm import _function_result, reply_to
 from main import ChatRequest, chat
 from openrouter_intent import choose_bank_tool
 from voice import normalize_transcript
@@ -112,20 +112,22 @@ class DialogueContextTests(unittest.TestCase):
             self.assertIsNone(selected.pending_payment)
             self.assertEqual(answer.bank_state, selected.bank_state)
 
-    def test_batch_payroll_shows_registry_without_creating_payment(self):
+    def test_batch_payroll_asks_period_and_previews_only_after_selection(self):
         baseline = get_bank_state()
         conversation = uuid4()
         first = chat(ChatRequest(message="Нужно выплатить зарплату всем сотрудникам.", conversation_id=conversation))
-        followup = chat(ChatRequest(message="Всем сотрудникам.", conversation_id=conversation))
+        self.assertIn("За какой месяц", first.reply)
+        self.assertIsNone(first.pending_action)
+
+        followup = chat(ChatRequest(message="За ноябрь 2026", conversation_id=conversation))
         payroll = baseline["payroll"]
-        for answer in (first, followup):
-            self.assertIn(payroll["registry"], answer.reply)
-            self.assertIn(f"сотрудников: {len(payroll['employees'])}", answer.reply)
-            self.assertIn(format_amount(sum(row["amount_minor"] for row in payroll["employees"])), answer.reply)
-            self.assertIn("payroll", answer.sources)
-            self.assertIsNone(answer.pending_payment)
-            self.assertIsNone(answer.pending_action)
-            self.assertEqual(baseline, answer.bank_state)
+        self.assertIn(f"сотрудников — {len(payroll['employees'])}", followup.reply)
+        self.assertIn(format_amount(sum(row["amount_minor"] for row in payroll["employees"])), followup.reply)
+        self.assertIn("Подготовить предпросмотр", followup.reply)
+        self.assertIn("payroll", followup.sources)
+        self.assertIsNone(followup.pending_payment)
+        self.assertIsNone(followup.pending_action)
+        self.assertEqual(baseline, followup.bank_state)
 
     def test_period_replacement_preserves_vendor_category_and_direction(self):
         conversation = uuid4()
@@ -159,6 +161,15 @@ class DialogueContextTests(unittest.TestCase):
             self.assertIn("Нужны поступления, списания или все операции?", response.reply)
         with patch("openrouter_intent._completion", return_value=result({"focus": "direction", "amount": 10})):
             self.assertIsNone(choose_bank_tool("Посмотри движение по деньгам"))
+
+    def test_answer_to_payment_clarification_shows_payment_statuses(self):
+        reply, steps, _ = reply_to(
+            "Статусы платёжных поручений",
+            "clarify",
+            tool_args={"focus": "operation_or_document"},
+        )
+        self.assertNotIn("Что посмотреть", reply)
+        self.assertIn("Проверены статусы платёжных поручений.", steps)
 
     def test_voice_correction_preserves_the_name_and_minor_units(self):
         self.assertEqual(normalize_transcript("Вереведи зарплату Алёне Васильевне, 320 рублей 5 копеек."),

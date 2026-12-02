@@ -16,7 +16,7 @@ class FailureAndValidationTests(unittest.TestCase):
         self.assertEqual(enabled.status_code, 200)
         response = self.client.post("/api/chat", json={"message": "Какой остаток на счёте?"})
         self.assertEqual(response.status_code, 500)
-        self.assertIn("Сервис демобанка временно недоступен", response.json()["detail"])
+        self.assertIn("Банковский сервис временно недоступен", response.json()["detail"])
         self.assertNotIn("Traceback", response.text)
 
         disabled = self.client.post("/api/demo/failure", json={"enabled": False})
