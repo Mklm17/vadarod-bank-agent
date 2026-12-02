@@ -191,6 +191,34 @@ function showView(focus = false) {
 showView();
 window.addEventListener("hashchange", () => showView(true));
 
+const storiesTrack = document.querySelector("#feature-stories-track");
+if (storiesTrack) {
+  const storiesProgress = document.querySelector(".stories-progress");
+  const storiesPrevious = document.querySelector("[data-stories-prev]");
+  const storiesNext = document.querySelector("[data-stories-next]");
+  const updateStoriesControls = () => {
+    const maxScroll = Math.max(0, storiesTrack.scrollWidth - storiesTrack.clientWidth);
+    const progress = maxScroll ? Math.round(storiesTrack.scrollLeft / maxScroll * 100) : 100;
+    storiesProgress.style.setProperty("--stories-progress", progress + "%");
+    storiesProgress.setAttribute("aria-valuenow", String(progress));
+    storiesPrevious.disabled = storiesTrack.scrollLeft <= 1;
+    storiesNext.disabled = storiesTrack.scrollLeft >= maxScroll - 1;
+  };
+  const scrollStories = (direction) => {
+    const card = storiesTrack.querySelector(".story-card");
+    const distance = card ? card.getBoundingClientRect().width + 9 : storiesTrack.clientWidth * .8;
+    storiesTrack.scrollBy({
+      left: distance * direction,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  };
+  storiesPrevious.addEventListener("click", () => scrollStories(-1));
+  storiesNext.addEventListener("click", () => scrollStories(1));
+  storiesTrack.addEventListener("scroll", updateStoriesControls, { passive: true });
+  window.addEventListener("resize", updateStoriesControls);
+  requestAnimationFrame(updateStoriesControls);
+}
+
 function element(tag, classes, text) {
   const node = document.createElement(tag);
   if (classes) node.className = classes;

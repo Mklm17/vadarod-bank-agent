@@ -90,17 +90,61 @@
               </div>
             </div>
             <div class="overview-side">
-              <article class="assistant-card">
-                <svg class="icon assistant-icon" aria-hidden="true"><use href="#icon-spark"/></svg>
-                <h2>ИИ-помощник</h2>
-                <p>Узнайте остаток по счёту или спросите о расходах на аренду.</p>
-                <a class="text-link" href="#assistant">Открыть чат <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
-              </article>
-              <a class="payment-link" href="#payments">
-                <span class="payment-icon"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg></span>
-                <span><strong>Платежи</strong><small id="payment-note">Платёжные поручения</small></span>
-                <svg class="icon payment-arrow" aria-hidden="true"><use href="#icon-arrow"/></svg>
-              </a>
+              <section class="feature-stories" aria-labelledby="feature-stories-title">
+                <header class="stories-heading">
+                  <div><p>Инструменты для бизнеса</p><h2 id="feature-stories-title">Откройте возможности</h2></div>
+                  <div class="stories-controls">
+                    <button class="stories-arrow" type="button" data-stories-prev aria-label="Предыдущие возможности">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+                    </button>
+                    <button class="stories-arrow next" type="button" data-stories-next aria-label="Следующие возможности">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+                    </button>
+                  </div>
+                </header>
+                <div class="stories-track" id="feature-stories-track" tabindex="0" aria-label="Возможности банка">
+                  <a class="story-card story-assistant" href="#assistant">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg></span><span class="story-tag">Помощник</span></span>
+                    <strong>Финансы — простыми словами</strong>
+                    <span class="story-copy">Задайте вопрос о балансе, расходах или платежах.</span>
+                    <span class="story-action">Спросить <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                  <a class="story-card story-payments" href="#payments">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg></span><span class="story-tag">Платежи</span></span>
+                    <strong>Оплата под контролем</strong>
+                    <span class="story-copy">Создайте поручение, проверьте детали и подтвердите по СМС.</span>
+                    <small class="story-note" id="payment-note">Платёжные поручения</small>
+                    <span class="story-action">К поручениям <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                  <a class="story-card story-insights" href="#assistant">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg></span><span class="story-tag">Аналитика</span></span>
+                    <strong>Поймите, куда уходят деньги</strong>
+                    <span class="story-copy">Сводки по выписке, периодам и категориям расходов.</span>
+                    <span class="story-action">Посмотреть <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                  <a class="story-card story-payroll" href="#payroll">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg></span><span class="story-tag">Команда</span></span>
+                    <strong>Зарплата без лишних шагов</strong>
+                    <span class="story-copy">Проверьте реестр и подготовьте групповые выплаты.</span>
+                    <span class="story-action">К зарплате <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                  <a class="story-card story-products" href="#products">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-credit"/></svg></span><span class="story-tag">Финансирование</span></span>
+                    <strong>Кредиты и вложения</strong>
+                    <span class="story-copy">Изучите условия программ и свои банковские продукты.</span>
+                    <span class="story-action">К продуктам <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                  <a class="story-card story-services" href="#services">
+                    <span class="story-topline"><span class="story-icon"><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg></span><span class="story-tag">Сервисы</span></span>
+                    <strong>Партнёры и валюты</strong>
+                    <span class="story-copy">Проверьте контрагента или посмотрите курсы валют.</span>
+                    <span class="story-action">Открыть сервисы <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
+                  </a>
+                </div>
+                <div class="stories-progress" role="progressbar" aria-label="Положение в карусели" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span></span>
+                </div>
+              </section>
             </div>
           </div>
           <div class="panel ledger account-overview">
@@ -438,13 +482,34 @@
               </form>
             </div>
             <aside class="workspace-context" aria-label="Контекст помощника">
-              <div class="context-heading">
-                <span>Текущий контекст</span>
-                <strong id="assistant-context-name">Деньги и события</strong>
-              </div>
-              <div class="context-prompts" id="context-prompts"></div>
+              <section class="context-hero">
+                <div class="context-hero-top">
+                  <span class="context-avatar" aria-hidden="true"><svg class="icon"><use href="#icon-spark"/></svg></span>
+                  <span class="context-live"><i aria-hidden="true"></i>Контекст активен</span>
+                </div>
+                <div class="context-heading">
+                  <span>ИИ учитывает раздел</span>
+                  <strong id="assistant-context-name">Деньги и события</strong>
+                </div>
+                <p>Подсказки и ответы подстроены под выбранную область кабинета.</p>
+                <span class="context-orbit orbit-one" aria-hidden="true"></span>
+                <span class="context-orbit orbit-two" aria-hidden="true"></span>
+              </section>
+              <section class="context-suggestions" aria-labelledby="context-suggestions-title">
+                <header class="context-section-heading">
+                  <div>
+                    <h2 id="context-suggestions-title">Быстрый старт</h2>
+                    <p>Нажмите запрос, чтобы отправить его в чат</p>
+                  </div>
+                  <span class="context-spark" aria-hidden="true"><svg class="icon"><use href="#icon-spark"/></svg></span>
+                </header>
+                <div class="context-prompts" id="context-prompts"></div>
+              </section>
               <details class="demo-scenarios">
-                <summary>Демо-сценарии</summary>
+                <summary>
+                  <span class="context-detail-icon"><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg></span>
+                  <span>Демо-сценарии</span><small>4 сценария</small>
+                </summary>
                 <div class="quick-scenario-buttons">
                   <button class="prompt quick-demo" type="button" data-demo="analytics-context">Аналитика + контекст</button>
                   <button class="prompt quick-demo" type="button" data-demo="payment-shield">Повтор платежа + Щит</button>
@@ -453,7 +518,10 @@
                 </div>
               </details>
               <details class="agent-trace-summary" open>
-                <summary>Как получен ответ</summary>
+                <summary>
+                  <span class="context-detail-icon"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg></span>
+                  <span>Проверка ответа</span>
+                </summary>
                 <p id="assistant-trace-status">Выберите запрос, чтобы увидеть проверенные шаги.</p>
                 <ol class="audit-list" id="audit-log" aria-live="polite"></ol>
               </details>
