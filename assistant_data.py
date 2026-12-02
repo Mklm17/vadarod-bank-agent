@@ -3,7 +3,7 @@
 import re
 from calendar import monthrange
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
 from bank_mock import (
@@ -60,6 +60,43 @@ class ListedBankItem:
     row: dict
     currency: str
     account_reference: str | None = None
+
+
+@dataclass(frozen=True)
+class OperationFilters:
+    period: tuple[date, date] | None
+    counterparty: str | None
+    categories: frozenset[str]
+    direction: str
+    currency: str | None
+    amount: int | None
+    reference: str | None
+    aggregate: bool
+    limit: int
+
+
+def operation_followup(query: str, previous: OperationFilters) -> OperationFilters | None:
+    query = re.sub(r"^(?:а\s+)?(?:(?:теперь|давай|только)\s+)?", "", query.casefold()).strip(" ?.!")
+    if re.fullmatch(r"поступления|входящие(?: операции)?", query):
+        return replace(previous, direction="incoming")
+    if re.fullmatch(r"списания|исходящие(?: операции)?", query):
+        return replace(previous, direction="outgoing")
+    category = next((name for name, prefixes in EXPENSE_RULES if
+                     re.fullmatch(r"(?:на\s+|по\s+)?(?:" + "|".join(prefixes) + r")[а-яё]*", query)), None)
+    if category:
+        return replace(previous, categories=frozenset({category}))
+    if re.fullmatch(r"(?:от|для|по|у)\s+(?:ооо\s+)?[\w«»\"-]+", query):
+        recipient = counterparty_in_message(query)
+        if recipient:
+            return replace(previous, counterparty=recipient)
+    if re.fullmatch(
+        r"(?:(?:за|в)\s+)?(?:" + "|".join(MONTHS)
+        + r")[а-яё]*(?:\s+20\d{2})?|(?:за\s+)?(?:прошлый|этот|текущий)\s+месяц"
+        + r"|(?:за\s+|с\s+)?\d{4}-\d{2}-\d{2}(?:\s+по\s+\d{4}-\d{2}-\d{2})?",
+        query,
+    ):
+        return replace(previous, period=statement_period(query))
+    return None
 
 
 def statement_period(query: str, today: date | None = None) -> tuple[date, date] | None:
@@ -294,6 +331,9 @@ def forecast_reply() -> tuple[str, list[str]]:
 def read_account_data(
     query: str, intent: str | None = None, *, suggest_dates: bool = False,
     listed_items: list[ListedBankItem] | None = None,
+    operation_filters: OperationFilters | None = None,
+    operation_state: list[OperationFilters] | None = None,
+    direction_hint: str | None = None,
 ) -> tuple[str, list[str]] | None:
     query = query.casefold()
     overview = bool(re.search(r"что .*на (?:мо[её]м )?(?:аккаунте|профиле)|обзор (?:аккаунта|счетов)|что у меня есть", query))
@@ -311,6 +351,8 @@ def read_account_data(
     outgoing = not transfer_received and bool(re.search(
         r"списан|списал|потрат|потрач|расход|(?:за|о)?платил|затрат|ушл|перев[её]л|перечисл", query
     ))
+    if not incoming and not outgoing:
+        incoming, outgoing = direction_hint == "incoming", direction_hint == "outgoing"
     specific_operation = bool(OPERATION_QUESTION.search(query))
     exact_lookup = amount is not None and (specific_operation or incoming or outgoing or asks_operations or
                                            bool(re.search(r"плат[её]ж|перевод", query)))
@@ -344,10 +386,13 @@ def read_account_data(
 
     bank = get_bank_state()
     reference = re.search(r"demo-[a-z]{3}-[0-9]+", query)
+    reference_value = reference.group() if reference else None
+    if operation_filters is not None:
+        currency, reference_value = operation_filters.currency, operation_filters.reference
     accounts = [
         item for item in bank["accounts"]
         if (not currency or item["currency"] == currency)
-        and (not reference or item["reference"].casefold() == reference.group())
+        and (not reference_value or item["reference"].casefold() == reference_value)
     ]
     facts, steps = [], []
     if overview or asks_accounts or (asks_requisites and not asks_directory) or (asks_balance and not asks_rates):
@@ -402,6 +447,22 @@ def read_account_data(
         categories = {
             name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)
         }
+        limit = 20 if "все" in query or "выписк" in query else 5
+        if operation_filters is not None:
+            filters = operation_filters
+            period, amount, categories = filters.period, filters.amount, filters.categories
+            aggregate, limit = filters.aggregate, filters.limit
+            incoming, outgoing = filters.direction == "incoming", filters.direction == "outgoing"
+            exact_lookup = amount is not None
+            alias = filters.counterparty
+            matching = next((item["name"] for item in bank["counterparties"]
+                             if alias and alias in item["name"].casefold()), None)
+        else:
+            direction = "incoming" if incoming and not outgoing else "outgoing" if outgoing and not incoming else "both"
+            filters = OperationFilters(period, alias, frozenset(categories), direction, currency, amount,
+                                       reference_value, aggregate, limit)
+        if operation_state is not None:
+            operation_state.append(filters)
         rows = []
         for account in accounts:
             operations = bank["other_operations"].get(account["reference"], bank["operations"])
@@ -439,7 +500,6 @@ def read_account_data(
                 totals[direction, code] += abs(item["amount_minor"])
             facts.append("\n".join(f"{direction}: {_money(total, code)}." for (direction, code), total in totals.items()))
             steps.append("Суммы рассчитаны отдельно по валютам и направлениям.")
-        limit = 20 if "все" in query or "выписк" in query else 5
         no_rows = "В выписке нет операций по этим условиям. Изменить период или проверить другого контрагента?"
         if exact_lookup:
             value = _money(amount, currency) if currency else format_amount(amount).removesuffix(" BYN")

@@ -19,8 +19,9 @@ from starlette.concurrency import run_in_threadpool
 from audit import REQUEST, SESSION, record
 from assistant_data import (
     AMOUNT_FOLLOWUP, COMPARE_QUERY, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING,
-    SUMMARY_QUERY, TOP_SPENDING_QUERY, ListedBankItem, compare_statement_periods, query_amount,
-    read_account_data, statement_period, statement_summary, supplier_payment_evidence, top_statement_expenses,
+    SUMMARY_QUERY, TOP_SPENDING_QUERY, ListedBankItem, OperationFilters, compare_statement_periods,
+    operation_followup, query_amount, read_account_data, statement_period, statement_summary,
+    supplier_payment_evidence, top_statement_expenses,
 )
 from bank_mock import (
     ACTIVE_BANK,
@@ -60,6 +61,8 @@ class ChatContext:
     operation: str | None = None
     debt: str | None = None
     listed_items: tuple[ListedBankItem, ...] = ()
+    operation_filters: OperationFilters | None = None
+    payroll: bool = False
 
 
 load_dotenv(Path(__file__).with_name(".env"), override=False)
@@ -254,11 +257,24 @@ def chat(request: ChatRequest) -> ChatResponse:
         operation = None
         debt = None
         listed_items: list[ListedBankItem] = []
+        operation_state: list[OperationFilters] = []
         query = message.casefold()
+        followup_query = re.sub(r"^(?:а\s+)?(?:теперь|давай)\s+", "", query)
         date_help = bool(DATE_HELP.search(query))
         date_followup = bool(
-            MONTH_FOLLOWUP.match(query) or re.match(r"^(?:(?:а )?(?:за|с|в)\s|20\d{2}-)", query)
+            MONTH_FOLLOWUP.match(followup_query)
+            or re.match(r"^(?:(?:а )?(?:за|с|в)\s|20\d{2}-)", followup_query)
         )
+        filters = None
+        filters_error = None
+        if context.operation_filters:
+            try:
+                filters = operation_followup(query, context.operation_filters)
+            except ValueError as error:
+                filters_error = str(error)
+        payroll_details = bool(context.payroll and re.fullmatch(r"(?:открой\s+)?(?:зарплатный\s+)?реестр[?.!]?", query))
+        payroll_to_payment = bool(context.payroll and re.fullmatch(r"(?:оформи\s+)?обычн\w*\s+(?:поручение|плат[её]ж)[?.!]?", query))
+        payroll = bool(re.search(r"\bзарплат\w*|\bоплат\w*\s+труда\b", query)) or payroll_details
         debt_query = (query if DEBT_QUERY.search(query) else
                       context.debt if date_help or date_followup else None)
         compare = bool(COMPARE_QUERY.search(query) or context.statement == "сравнение" and date_followup)
@@ -286,10 +302,11 @@ def chat(request: ChatRequest) -> ChatResponse:
             reconciliation_query, clarification = context.reconciliation, "" if date_help else message
         summary = SUMMARY_QUERY.search(message.casefold()) or (
             context.statement in ("сводка", "уточнение расходов")
-            and (MONTH_FOLLOWUP.match(message.casefold()) or re.match(r"^(?:(?:а )?(?:за|с|в)\s|20\d{2}-)", message.casefold()))
+            and date_followup
         )
         list_turn = listed_payment_turn(message, context.listed_items)
         payment_turn = (None if summary or compare or top or debt_query or date_help or list_turn is not None
+                        or payroll or payroll_to_payment or filters or filters_error
                         else payment_conversation(message, context.payment_input))
         guided_reply = None
         if declined:
@@ -307,6 +324,18 @@ def chat(request: ChatRequest) -> ChatResponse:
             reconciliation_query = None
         elif list_turn is not None:
             reply, steps, pending = list_turn
+            reconciliation_query = None
+        elif payroll_to_payment:
+            payment_turn = ("Кому подготовить обычное поручение? Укажите контрагента из справочника или его УНП.",
+                            ["Обычное поручение оформляется отдельно от зарплатного реестра."], None, PaymentInput())
+            reply, steps, pending, payment_input = payment_turn
+            reconciliation_query = None
+        elif payroll:
+            text = ("В разделе «Зарплата» можно посмотреть демореестр и список сотрудников."
+                    if payroll_details else
+                    "Понял, речь о зарплате. В демо можно посмотреть зарплатный реестр. "
+                    "Открыть реестр или подготовить обычное поручение известному получателю?")
+            guided_reply = (text, ["Запрос относится к зарплатному реестру."])
             reconciliation_query = None
         elif payment_turn is not None:
             reply, steps, pending, payment_input = payment_turn
@@ -333,9 +362,15 @@ def chat(request: ChatRequest) -> ChatResponse:
             if not needs_clarification:
                 reconciliation_query = None
         elif summary:
-            reply, steps = statement_summary(message.casefold())
+            reply, steps = statement_summary(followup_query)
             pending = None
             statement = "сводка"
+        elif filters_error:
+            guided_reply = (filters_error, ["Проверены границы периода в запросе."])
+            operation_state.append(context.operation_filters)
+        elif filters:
+            guided_reply = read_account_data("", "operations", operation_filters=filters,
+                                             operation_state=operation_state, listed_items=listed_items)
         elif context.operation and date_help:
             guided_reply = read_account_data(context.operation, suggest_dates=True)
             operation = context.operation
@@ -385,9 +420,12 @@ def chat(request: ChatRequest) -> ChatResponse:
                 context_tool = (
                     "summary" if context.statement == "сводка" else
                     "operation_lookup" if context.operation else
+                    "statement" if context.operation_filters else
                     "find_payment" if context.lookup else None
                 )
-                reply, steps, pending, new_payment_input = banking_turn(resolved, context_tool, listed_items)
+                reply, steps, pending, new_payment_input = banking_turn(
+                    resolved, context_tool, listed_items, operation_state=operation_state,
+                )
                 payment_input = new_payment_input or context.payment_input
         elif payment_turn is None:
             payment_input = context.payment_input
@@ -418,6 +456,7 @@ def chat(request: ChatRequest) -> ChatResponse:
                     payment_choice=payment_choice, reconciliation=reconciliation_query,
                     payment_input=payment_input, approval_id=approval_id, operation=operation, debt=debt,
                     listed_items=context.listed_items if list_turn is not None else tuple(listed_items),
+                    operation_filters=operation_state[-1] if operation_state else None, payroll=payroll,
                 )
                 CHAT_CONTEXT.move_to_end(conversation)
                 if len(CHAT_CONTEXT) > 256:
@@ -429,6 +468,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         ("overview", ("остаток", "доступные счета")),
         ("operations", ("выписк", "операци", "списани")),
         ("payments", ("поручени", "черновик")),
+        ("payroll", ("зарплатному реестру",)),
         ("services", ("контрагент", "справочник", "курсы")),
     ):
         if any(keyword in evidence for keyword in keywords):

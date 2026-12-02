@@ -1024,7 +1024,7 @@ function appendDraft(message, payment) {
 function appendSources(message, sources) {
   const labels = new Map([
     ["overview", "Счета"], ["operations", "Выписка"],
-    ["payments", "Расчёты"], ["services", "Сервисы"],
+    ["payments", "Расчёты"], ["services", "Сервисы"], ["payroll", "Зарплата"],
   ]);
   const links = element("div", "message-sources");
   for (const route of sources) {

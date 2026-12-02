@@ -29,6 +29,12 @@ def normalize_spoken_amount(text: str) -> str:
     return SPOKEN_MINOR.sub(lambda match: f"{match[1]},{int(match[3]):02d} {match[2]}", text)
 
 
+def normalize_transcript(text: str) -> str:
+    text = re.sub(r"^вереведи\b", lambda match: "Переведи" if match[0][0].isupper() else "переведи",
+                  text, flags=re.IGNORECASE)
+    return normalize_spoken_amount(text)
+
+
 class VoiceError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
@@ -81,11 +87,14 @@ def transcribe_voice(payload: bytes, media_type: str) -> str:
         raise VoiceError(429, "Распознаётся другая запись. Повторите через несколько секунд.")
     try:
         audio = _decode_audio(payload, media_type)
-        segments, _ = _recognizer().transcribe(audio, language="ru", beam_size=3, vad_filter=True)
+        segments, _ = _recognizer().transcribe(
+            audio, language="ru", beam_size=5, vad_filter=True, condition_on_previous_text=False,
+            hotwords="зарплата, переведи, поручение, получатель, контрагент, выписка, белорусских рублей, копеек",
+        )
         text = " ".join(segment.text.strip() for segment in segments if segment.text.strip())
         if not text:
             raise VoiceError(422, "Речь в записи не распознана. Попробуйте ещё раз.")
-        return normalize_spoken_amount(text)[:1000]
+        return normalize_transcript(text)[:1000]
     except (OSError, RuntimeError) as error:
         raise VoiceError(503, "Не удалось распознать речь. Можно написать вопрос в чате.") from error
     finally:

@@ -35,10 +35,20 @@ TOOL_DESCRIPTIONS = {
     "operation_lookup": "Найти конкретное списание или поступление по точной сумме и узнать его назначение или участника.",
     "clarify": "Запросить уточнение, если намерение неясно или относится к другой теме.",
 }
+CLARIFICATION_FIELDS = ("period", "direction", "counterparty", "amount", "purpose", "operation_or_document", "task")
+DIRECTIONS = ("incoming", "outgoing", "both")
+TOOL_FIELDS = {
+    "clarify": {"focus": CLARIFICATION_FIELDS},
+    "statement": {"direction": DIRECTIONS},
+    "operation_lookup": {"direction": DIRECTIONS},
+}
 TOOLS = [
     {"type": "function", "function": {
         "name": name, "description": description,
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "parameters": {"type": "object", "properties": {
+            key: {"type": "string", "enum": values}
+            for key, values in TOOL_FIELDS.get(name, {}).items()
+        }, "additionalProperties": False},
     }}
     for name, description in TOOL_DESCRIPTIONS.items()
 ]
@@ -88,14 +98,20 @@ SIGNALS = {
     "нет": ("не", "нет"),
 }
 SYSTEM_PROMPT = (
-    "Ты выбираешь инструмент помощника банка. Вызови ровно одну функцию и передай {}. "
+    "Ты выбираешь действие помощника бизнес-банка. Вызови ровно один инструмент. "
+    "Учитывай смысл вопроса, продолжение диалога, разговорные слова и ошибки диктовки. "
+    "Аргументы выбирай только из схемы инструмента. Указывай направление, когда оно ясно. "
     "Даты, суммы, имена и реквизиты остаются на сервере. Маркеры обозначают их наличие. "
     "Вопрос о назначении, получателе или отдельной сумме — operation_lookup. "
-    "Поступления, списания или движение денег за период в целом — summary; "
+    "Поступления, списания или движение денег за период в целом — summary. "
+    "«Как двигались деньги за [период]?» и «какими были обороты?» — summary. "
     "запрос списка строк выписки — statement. Сравнение двух периодов — compare_periods. "
     "«Кому больше всего заплатил?» — top_expenses. "
     "Просьба подготовить новый платёж — prepare_payment. «Поручение уже подтверждено?» — payment_status. "
-    "Отрицание, неоднозначное намерение или посторонний запрос — clarify. Не отвечай текстом."
+    "При неоднозначности выбери clarify и одно недостающее поле: period, direction, counterparty, "
+    "amount, purpose, operation_or_document или task. Например, «покажи мои платежи» — operation_or_document, "
+    "«что за списание?» — amount. Для отказа и постороннего запроса используй clarify без аргументов. "
+    "Не выдумывай данные и не отвечай текстом. Подготовка поручения не проводит платёж."
 )
 
 def _intent_prompt(message: str, context: str | None = None) -> str:
@@ -132,7 +148,7 @@ def _intent_prompt(message: str, context: str | None = None) -> str:
     return " ".join(labels[:48])
 
 
-def choose_bank_tool(message: str, context: str | None = None) -> str | None:
+def choose_bank_tool(message: str, context: str | None = None, *, arguments: dict | None = None) -> str | None:
     prompt = _intent_prompt(message, context)
     if not prompt:
         return None
@@ -144,14 +160,21 @@ def choose_bank_tool(message: str, context: str | None = None) -> str | None:
         if len(calls) != 1 or calls[0]["type"] != "function":
             raise ValueError
         function = calls[0]["function"]
-        if function["name"] not in TOOL_DESCRIPTIONS or json.loads(function["arguments"]) != {}:
+        name = function["name"]
+        supplied = json.loads(function["arguments"])
+        allowed = TOOL_FIELDS.get(name, {})
+        if name not in TOOL_DESCRIPTIONS or not isinstance(supplied, dict) or any(
+            key not in allowed or value not in allowed[key] for key, value in supplied.items()
+        ):
             raise ValueError
     except (ValueError, KeyError, TypeError, IndexError):
         if result is not None:
             MODEL_STATUS.set("unavailable")
         return None
     MODEL_STATUS.set("responded")
-    return function["name"]
+    if arguments is not None:
+        arguments.update(supplied)
+    return name
 
 
 def _completion(
