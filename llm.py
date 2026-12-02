@@ -4,7 +4,15 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from assistant_data import forecast_reply, read_account_data
+from assistant_data import (
+    OPERATION_QUESTION,
+    STATUS_NAMES,
+    ListedBankItem,
+    forecast_reply,
+    query_amount,
+    read_account_data,
+    statement_summary,
+)
 from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
@@ -17,6 +25,7 @@ from bank_mock import (
     format_amount,
     get_bank_state,
 )
+from knowledge_base import answer as knowledge_answer, where as knowledge_where
 from openrouter_intent import choose_bank_tool
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
@@ -30,6 +39,7 @@ PAYMENT_PATTERN = re.compile(
 )
 HISTORY_PATTERN = re.compile(r"(найди|покажи|повтори)(?: мой)? последний плат[её]ж(?:\s+(.+))?", re.IGNORECASE)
 GENERIC_RECIPIENT = re.compile(r"(?:поставщику|контрагенту|получателю)[.?!]?", re.IGNORECASE)
+DEMO_SUPPLIER = "квартал"
 NATURAL_DRAFT_PREFIX = re.compile(
     r"(?:пожалуйста,?\s+)?(?:(?:мне (?:нужно|надо)|можешь|можете|хочу)\s+)?"
     r"(?:состав(?:ь|ить)|сформируй(?:те)?|сформировать|оформ(?:и|ить)|сдела(?:й|ть))\s+"
@@ -203,9 +213,8 @@ def _draft(counterparty: dict, amount: int, purpose: str, steps: list[str]) -> t
 
 
 def _history_request(action: str, recipient: str | None) -> tuple[str, list[str], dict | None]:
-    if not recipient or GENERIC_RECIPIENT.fullmatch(recipient.strip()):
-        return "Кому был платёж? Напишите название или УНП, и я проверю выписку.", [], None
-    counterparty = find_counterparty(recipient)
+    generic = not recipient or GENERIC_RECIPIENT.fullmatch(recipient.strip())
+    counterparty = find_counterparty(DEMO_SUPPLIER if generic else recipient)
     if counterparty is None:
         return "Контрагент не найден. Проверьте название или укажите УНП из справочника.", [], None
     steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
@@ -242,6 +251,10 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
 
 EXPENSE_WORDS = ("расход", "потрат", "трат", "ушло", "списал", "платил", "обошл", "затрат")
+STATEMENT_WORDS = (
+    "выписк", "все операции", "все транзакции", "операции по счёту", "операции по счету",
+    "движение по счёту", "движение по счету", "покажи операции", "список операций",
+)
 
 
 def _operations_word(count: int) -> str:
@@ -293,6 +306,17 @@ def _expense_breakdown(bank: dict) -> str:
     return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
+def _statement_reply(bank: dict) -> str:
+    lines = []
+    for item in bank["operations"]:
+        shown_date = date.fromisoformat(item["date"]).strftime("%d.%m.%Y")
+        sign = "+" if item["amount_minor"] > 0 else "−"
+        lines.append(
+            f"{shown_date} · {item['name']} · {item['purpose']} · {sign}{format_amount(item['amount_minor'])}"
+        )
+    return "Операции в демовыписке:\n" + "\n".join(lines)
+
+
 def reply_to(
     message: str, tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
 ) -> tuple[str, list[str], dict | None]:
@@ -304,6 +328,10 @@ def reply_to(
             return "Откройте «Расчёты». Там можно найти поручение по статусу или создать новое.", ["Раздел платёжных поручений."], None
         if "реквизит" in query:
             return "На главной откройте «Реквизиты» рядом с расчётным счётом.", ["Главная, реквизиты и остаток счёта."], None
+        knowledge = knowledge_answer(query)
+        if knowledge:
+            reply, knowledge_steps = knowledge
+            return reply, knowledge_steps, None
         place = knowledge_where(query)
         if place:
             title, _ = place
@@ -319,6 +347,33 @@ def reply_to(
         return _draft_from_message(message)
     if re.match(r"(подтверди|спиши|отмени)\w*\b", query):
         return "Откройте платёжное поручение и выберите нужное действие.", [], None
+    if re.fullmatch(r"(?:(?:покажи|посмотри|найди)(?: мне)?\s+)?(?:мои\s+)?платежи[.?!]?", query):
+        return "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?", [], None
+    if tool == "summary":
+        reply, steps = statement_summary(query)
+        return reply, steps, None
+    if tool == "operation_lookup":
+        if query_amount(query) is None:
+            return "На какую сумму была операция? Если помните дату, укажите её тоже.", [], None
+        data = read_account_data(query, "operations", listed_items=listed_items)
+        if data:
+            reply, steps = data
+            return reply, steps, None
+    if tool == "find_payment":
+        return _history_request("найди", counterparty_in_message(message))
+    knowledge = knowledge_answer(query)
+    if knowledge:
+        reply, knowledge_steps = knowledge
+        return reply, knowledge_steps, None
+    if re.fullmatch(r"(?:а\s+)?в\s+(?:евро|долларах|рублях|eur|usd|rub|byn)[?.!]*", query):
+        data = read_account_data(query, "accounts")
+        if data:
+            reply, steps = data
+            return reply, steps, None
+    data = read_account_data(query, tool, listed_items=listed_items)
+    if data:
+        reply, steps = data
+        return reply, steps, None
     if any(word in query for word in STATEMENT_WORDS) and not re.search(
         r"(?<!\w)(?:byn|eur|rub|usd)(?!\w)|евро|доллар|рубл", query
     ):
@@ -328,11 +383,7 @@ def reply_to(
             ["Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."],
             None,
         )
-    data = read_account_data(query)
-    if data:
-        reply, steps = data
-        return reply, steps, None
-    asks_balance = any(word in query for word in ("баланс", "остаток", "денег на"))
+    asks_balance = any(word in query for word in ("баланс", "остаток", "денег на", "доступн"))
     categories = _expense_categories(message)
     expense_query = bool(categories) or any(word in query for word in EXPENSE_WORDS)
     asks_expenses = expense_query and bool(re.search(
@@ -372,9 +423,7 @@ def reply_to(
                 "по категориям расходов."
             )
     if not replies:
-        return ("Могу посмотреть счета, выписку, статусы поручений, контрагентов и курсы, "
-                "посчитать расходы на доставку, печать, аренду, упаковку и оплату по счетам. "
-                "Уточните, что именно хотите узнать.", [], None)
+        return ("Не понял запрос. Уточните, что нужно: остаток, выписка или платёж.", [], None)
     return "\n".join(replies), steps, None
 
 

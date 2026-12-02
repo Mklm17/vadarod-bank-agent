@@ -12,11 +12,20 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Callable
 
-from bank_mock import failure_mode, format_amount, get_bank_state
+from bank_mock import (
+    EXPENSE_CATEGORIES, EXPENSE_RULES, counterparty_in_message, expense_kind, failure_mode,
+    format_amount, get_bank_state,
+)
 
 STATUS_NAMES = {
     "draft": "черновик", "awaiting": "на подписи",
     "completed": "проведено", "cancelled": "отменено",
+}
+CURRENCY_WORDS = {
+    "BYN": r"(?<!\w)byn(?!\w)|белорусск",
+    "EUR": r"(?<!\w)eur(?!\w)|евро",
+    "RUB": r"(?<!\w)rub(?!\w)|российск|рубл",
+    "USD": r"(?<!\w)usd(?!\w)|доллар",
 }
 
 SECTIONS = (
@@ -62,13 +71,6 @@ SECTIONS = (
                 "examples": ("Какие курсы валют?",),
                 "reaction": "Показывает таблицу демокурсов покупки и продажи.",
             },
-            {
-                "id": "hide-balances",
-                "title": "Скрытие остатков",
-                "data": ("переключатель в «Настройках»", "хранение в localStorage браузера"),
-                "examples": ("Как скрыть остатки?",),
-                "reaction": "Объясняет, где включается скрытие и что суммы заменяются на ••••.",
-            },
         ),
     },
     {
@@ -97,7 +99,7 @@ SECTIONS = (
                 "id": "create",
                 "title": "Создание документа",
                 "data": ("получатель из справочника или вручную", "наименование, УНП, счёт, БИК",
-                         "сумма в BYN", "назначение до 140 символов"),
+                         "вид платежа", "сумма в BYN", "назначение до 140 символов"),
                 "examples": ("Как создать платёжное поручение?",),
                 "reaction": "Описывает поля формы и разницу кнопок «Проверить», «Черновик», «На подпись».",
             },
@@ -126,7 +128,7 @@ SECTIONS = (
                 "id": "repeat",
                 "title": "Повтор платежа",
                 "data": ("последнее списание по контрагенту", "дата, сумма, назначение", "новый черновик"),
-                "examples": ("Повтори последний платёж Кварталу",),
+                "examples": ("Как повторить платёж?", "Повтори последний платёж Кварталу"),
                 "reaction": "Находит списание в выписке, проверяет остаток и открывает черновик.",
             },
         ),
@@ -149,15 +151,16 @@ SECTIONS = (
             {
                 "id": "period",
                 "title": "Период и даты выписки",
-                "data": ("20.11.2026 — 30.11.2026", "7 операций по основному счёту"),
+                "data": ("период текущей демовыписки: от первой до последней даты операций",
+                         "число операций по основному счёту считается по текущим данным"),
                 "examples": ("За какой период выписка?",),
                 "reaction": "Называет фактический период демовыписки и число операций.",
             },
             {
                 "id": "totals",
                 "title": "Итоги и обороты",
-                "data": ("поступления 4 050,00 BYN", "списания 2 380,00 BYN", "итог +1 670,00 BYN",
-                         "списания по назначению: аренда, поставщики"),
+                "data": ("поступления, списания и итог считаются по текущей демовыписке",
+                         "списания по назначению: аренда, поставщики и другие категории"),
                 "examples": ("Итоги по выписке", "Сколько поступило и списано?"),
                 "reaction": "Считает поступления, списания, итог и разбивку списаний по категориям.",
             },
@@ -187,14 +190,16 @@ SECTIONS = (
             {
                 "id": "registry",
                 "title": "Зарплата и прочие выплаты",
-                "data": ("реестр «Демо № 01»", "статус «черновик»", "2 сотрудника", "итого 1 700,00 BYN"),
+                "data": ("реестр «Реестр № 12»", "статус «черновик»", "6 сотрудников", "итого 6 390,00 BYN"),
                 "examples": ("Что по зарплате?", "Какой реестр выплат?"),
                 "reaction": "Называет реестр, статус, число сотрудников и итоговую сумму.",
             },
             {
                 "id": "employees",
                 "title": "Список сотрудников на выплату",
-                "data": ("Сотрудник DEMO-01 — 920,00 BYN", "Сотрудник DEMO-02 — 780,00 BYN"),
+                "data": ("Ланская Марина Сергеевна — 1 450,00 BYN", "Ковалёв Дмитрий Андреевич — 1 250,00 BYN",
+                         "Савицкая Елена Викторовна — 1 100,00 BYN", "Борисевич Артём Игоревич — 980,00 BYN",
+                         "Новик Ольга Петровна — 850,00 BYN", "Тарасевич Сергей Николаевич — 760,00 BYN"),
                 "examples": ("Список сотрудников на выплату",),
                 "reaction": "Перечисляет сотрудников и суммы, считает итог.",
             },
@@ -254,7 +259,9 @@ SECTIONS = (
                 "id": "counterparty",
                 "title": "Проверка контрагента",
                 "data": ("Принтком DEMO-UNP-001 DEMO-BYN-7340", "Квартал DEMO-UNP-002 DEMO-BYN-3921",
-                         "Модуль DEMO-UNP-003 DEMO-BYN-1765", "БИК DEMO-BIC"),
+                         "Модуль DEMO-UNP-003 DEMO-BYN-1765", "ТелеНет DEMO-UNP-104 DEMO-BYN-0104",
+                         "Инспекция МНС DEMO-UNP-900 DEMO-BYN-9001", "БИК DEMO-BIC",
+                         "плюс 9 сгенерированных контрагентов"),
                 "examples": ("Проверь контрагента по УНП DEMO-UNP-002",),
                 "reaction": "Ищет совпадение в справочнике и выдаёт УНП, счёт и БИК.",
             },
@@ -336,12 +343,73 @@ def _date(iso: str) -> str:
     return date.fromisoformat(iso).strftime("%d.%m.%Y")
 
 
+def _money(minor: int, currency: str) -> str:
+    return format_amount(minor).replace("BYN", currency)
+
+
+def _currency(query: str) -> str | None:
+    return next((code for code, pattern in CURRENCY_WORDS.items() if re.search(pattern, query)), None)
+
+
 def _answer_hide_balances(bank: dict, query: str) -> tuple[str, list[str]]:
     return (
         "Остатки скрываются в «Настройках»: включите «Скрывать остатки на главной». "
         "Настройка хранится в этом браузере, суммы на главной заменяются на ••••.",
         ["Раздел «Настройки», переключатель «Скрывать остатки на главной»."],
     )
+
+
+def _answer_balance(bank: dict, query: str) -> tuple[str, list[str]]:
+    account = bank["account"]
+    return (
+        f"На расчётном счёте {account['reference']} доступно "
+        f"{_money(account['balance_minor'], account['currency'])}.",
+        ["Прочитан остаток основного счёта (GET /api/bank)."],
+    )
+
+
+def _answer_accounts(bank: dict, query: str) -> tuple[str, list[str]]:
+    currency = _currency(query)
+    accounts = [item for item in bank["accounts"] if not currency or item["currency"] == currency]
+    lines = "\n".join(
+        f"• {item['label']} {item['reference']} — {_money(item['balance_minor'], item['currency'])}"
+        for item in accounts
+    )
+    header = f"Счета в {currency}:" if currency else "Счета в демобанке:"
+    reply = f"{header}\n{lines}" if lines else "Счетов с такой валютой в демобанке нет."
+    return reply, ["Прочитаны счета и остатки по валютам (GET /api/bank)."]
+
+
+def _answer_recent(bank: dict, query: str) -> tuple[str, list[str]]:
+    lines = "\n".join(
+        f"• {_date(item['date'])} · {item['name']} · {item['purpose']} · "
+        f"{'−' if item['amount_minor'] < 0 else '+'}{format_amount(abs(item['amount_minor']))}"
+        for item in bank["operations"][:3]
+    )
+    return (
+        f"Последние операции по расчётному счёту:\n{lines}",
+        ["Прочитаны последние операции выписки (GET /api/bank)."],
+    )
+
+
+def _answer_requisites(bank: dict, query: str) -> tuple[str, list[str]]:
+    account = bank["account"]
+    return (
+        f"Реквизиты: {account['owner']}, расчётный счёт {account['reference']}, "
+        f"валюта {account['currency']}. УНП и БИК в демоданных не заданы.",
+        ["Прочитаны реквизиты основного счёта (GET /api/bank)."],
+    )
+
+
+def _answer_rates(bank: dict, query: str) -> tuple[str, list[str]]:
+    currency = _currency(query)
+    rates = [item for item in bank["currency_rates"] if not currency or item["currency"] == currency]
+    lines = "\n".join(
+        f"• {item['units']} {item['currency']} — покупка {item['buy']} BYN, продажа {item['sell']} BYN."
+        for item in rates
+    )
+    reply = f"Курсы валют в демобанке:\n{lines}" if lines else "Демонстрационного курса для этой валюты нет."
+    return reply, ["Прочитана таблица демонстрационных курсов (GET /api/bank)."]
 
 
 def _answer_statement_totals(bank: dict, query: str) -> tuple[str, list[str]]:
@@ -402,6 +470,71 @@ def _answer_statement_export(bank: dict, query: str) -> tuple[str, list[str]]:
     )
 
 
+def _answer_payment_list(bank: dict, query: str) -> tuple[str, list[str]]:
+    statuses = {
+        "awaiting": r"на подписи|ожида",
+        "draft": r"черновик",
+        "cancelled": r"отмен[её]н",
+        "completed": r"провед[её]н",
+    }
+    selected = {status for status, pattern in statuses.items() if re.search(pattern, query)}
+    payments = [item for item in bank["payments"] if not selected or item["status"] in selected]
+    lines = "\n".join(
+        f"• № {item['id']} · {item['name']} · {format_amount(item['amount_minor'])} · "
+        f"{STATUS_NAMES[item['status']]}"
+        for item in payments[:8]
+    )
+    header = "Поручения"
+    if len(selected) == 1:
+        header += f" в статусе «{STATUS_NAMES[next(iter(selected))]}»"
+    reply = f"{header}:\n{lines}" if lines else "Поручений с таким статусом нет."
+    if len(payments) > 8:
+        reply += f"\nПоказано 8 из {len(payments)}. Полный список в разделе «Расчёты»."
+    return reply, ["Прочитаны поручения и их статусы (GET /api/bank, раздел payments)."]
+
+
+def _answer_payment_details(bank: dict, query: str) -> tuple[str, list[str]]:
+    number = re.search(r"(?:№|номер)\s*([0-9]{1,9})", query)
+    payment = next((item for item in bank["payments"] if number and item["id"] == number[1]), None)
+    if payment is None:
+        return "Укажите номер поручения, например «детали поручения № 014».", []
+    return (
+        f"Поручение № {payment['id']} от {_date(payment['date'])}: {payment['name']}, "
+        f"счёт получателя {payment['reference']}, УНП {payment['unp']}, БИК {payment['bic']}, "
+        f"сумма {format_amount(payment['amount_minor'])}, статус «{STATUS_NAMES[payment['status']]}». "
+        f"Назначение: «{payment['purpose']}».",
+        ["Прочитана карточка поручения (GET /api/bank, раздел payments)."],
+    )
+
+
+def _answer_repeat_payment(bank: dict, query: str) -> tuple[str, list[str]]:
+    alias = counterparty_in_message(query)
+    counterparty = next(
+        (item for item in bank["counterparties"] if alias and alias in item["name"].casefold()), None
+    )
+    if counterparty is None:
+        return (
+            "Повтор доступен из карточки проведённого поручения в «Расчётах»: кнопка «Повторить платёж» "
+            "создаёт новый черновик с теми же реквизитами. Назовите контрагента, и я найду последнее списание.",
+            ["Проверены действия карточки поручения."],
+        )
+    operation = next(
+        (item for item in bank["operations"]
+         if item["name"] == counterparty["name"] and item["amount_minor"] < 0), None
+    )
+    if operation is None:
+        return (
+            f"По контрагенту {counterparty['name']} в выписке нет списаний, повторять нечего.",
+            ["Проверена выписка по контрагенту (GET /api/bank)."],
+        )
+    return (
+        f"Последнее списание {counterparty['name']} — {_date(operation['date'])}, "
+        f"{format_amount(-operation['amount_minor'])}, назначение «{operation['purpose']}». "
+        "Кнопка «Повторить платёж» в карточке создаёт новый черновик с теми же реквизитами.",
+        ["Найдено последнее списание по контрагенту (GET /api/bank)."],
+    )
+
+
 def _answer_sms_flow(bank: dict, query: str) -> tuple[str, list[str]]:
     return (
         "Списание подтверждается кодом из СМС. В карточке поручения нажмите «Подтвердить» — код "
@@ -442,7 +575,7 @@ def _answer_payroll(bank: dict, query: str) -> tuple[str, list[str]]:
     total = sum(item["amount_minor"] for item in payroll["employees"])
     reply = (
         f"В разделе «Зарплата» реестр «{payroll['registry']}» в статусе «черновик»: "
-        f"{len(payroll['employees'])} сотрудника, итого {format_amount(total)}. "
+        f"сотрудников: {len(payroll['employees'])}, итого {format_amount(total)}. "
         "Реестр не отправлен в банк и не влияет на остаток."
     )
     steps = ["Прочитан демореестр зарплаты (GET /api/bank, раздел payroll)."]
@@ -451,7 +584,10 @@ def _answer_payroll(bank: dict, query: str) -> tuple[str, list[str]]:
 
 def _answer_employees(bank: dict, query: str) -> tuple[str, list[str]]:
     employees = bank["payroll"]["employees"]
-    lines = "\n".join(f"• {item['name']} — {format_amount(item['amount_minor'])}" for item in employees)
+    lines = "\n".join(
+        f"{item['number']}. {item['name']} — {item['position']} — {format_amount(item['amount_minor'])}"
+        for item in employees
+    )
     total = sum(item["amount_minor"] for item in employees)
     return (
         f"Список сотрудников на выплату:\n{lines}\nИтого — {format_amount(total)}.",
@@ -483,32 +619,81 @@ def _answer_salary_project(bank: dict, query: str) -> tuple[str, list[str]]:
 
 
 def _answer_cards(bank: dict, query: str) -> tuple[str, list[str]]:
-    product = next(item for item in bank["products"] if item["id"] == "cards")
-    account = next((item for item in bank["accounts"] if item["reference"] == product["reference"]), None)
-    balance = f", остаток {format_amount(account['balance_minor'])}" if account else ""
+    lines = "\n".join(
+        f"• {item['title']} {item['number']} · счёт {item['reference']} · лимит "
+        f"{format_amount(item['limit_minor'])} · {item['holder']} · до {item['expires']} · {item['status']}"
+        for item in bank["cards"]
+    )
     return (
-        f"Корпоративная карта: {product['card']}, счёт {product['reference']} в {product['currency']}{balance}. "
-        "Операции по карточному счёту доступны в выписке.",
-        ["Прочитана карточка продукта и остаток карточного счёта (GET /api/bank)."],
+        f"Корпоративные карты:\n{lines}\nОперации по карточному счёту доступны в выписке.",
+        ["Прочитаны корпоративные карты и остаток карточного счёта (GET /api/bank)."],
     )
 
 
 def _answer_credit(bank: dict, query: str) -> tuple[str, list[str]]:
-    product = next(item for item in bank["products"] if item["id"] == "credit")
+    lines = "\n".join(
+        f"• {item['id']} · {item['product']} · остаток {format_amount(item['outstanding_minor'])} "
+        f"из {format_amount(item['amount_minor'])} · {item['rate']} · до {item['maturity']} · {item['status']}"
+        for item in bank["credits"]
+    )
+    offers = "\n".join(
+        f"• {item['title']} — {item['limit']}, {item['rate']}, {item['term']}"
+        for item in bank["credit_offers"]
+    )
     return (
-        f"В разделе «Продукты и услуги» кредиты представлены демокаталогом: {product['catalog']}. "
-        "Ставок, лимитов и заявок в демоданных нет, поэтому назвать условия нельзя.",
-        ["Прочитана карточка продукта «Кредиты» (GET /api/bank, раздел products)."],
+        f"Кредиты в демобанке:\n{lines}\n\nДоступные программы:\n{offers}",
+        ["Прочитаны кредитные линии и каталог программ (GET /api/bank, раздел credits)."],
     )
 
 
 def _answer_deposit(bank: dict, query: str) -> tuple[str, list[str]]:
-    product = next(item for item in bank["products"] if item["id"] == "deposit")
-    return (
-        f"В разделе «Продукты и услуги» депозиты представлены демокаталогом: {product['catalog']}. "
-        "Ставок и сроков в демоданных нет, поэтому назвать условия нельзя.",
-        ["Прочитана карточка продукта «Депозиты» (GET /api/bank, раздел products)."],
+    lines = "\n".join(
+        f"• {item['id']} · {item['product']} · {format_amount(item['amount_minor'])} · "
+        f"{item['rate']} · до {item['maturity']} · {item['status']}"
+        for item in bank["deposits"]
     )
+    offers = "\n".join(
+        f"• {item['title']} — {item['min_amount']}, {item['rate']}, {item['term']}"
+        for item in bank["deposit_offers"]
+    )
+    return (
+        f"Депозиты в демобанке:\n{lines}\n\nДоступные программы:\n{offers}",
+        ["Прочитаны депозиты и каталог программ (GET /api/bank, раздел deposits)."],
+    )
+
+
+def _answer_expenses(bank: dict, query: str) -> tuple[str, list[str]]:
+    categories = [name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)]
+    rows = []
+    for name in categories or list(EXPENSE_CATEGORIES):
+        items = [
+            item for item in bank["operations"]
+            if item["amount_minor"] < 0 and expense_kind(item["purpose"]) == name
+        ]
+        rows.append((name, sum(-item["amount_minor"] for item in items), len(items)))
+    lines = "\n".join(
+        f"• {name} — {format_amount(total)}, операций: {count}" if count
+        else f"• {name} — списаний в выписке нет"
+        for name, total, count in rows
+    )
+    steps = ["Просмотрена демовыписка (GET /api/bank) и просуммированы списания по назначению платежа."]
+    if len(rows) == 1 and rows[0][2]:
+        name, total, count = rows[0]
+        return f"Расходы «{name}» по демовыписке — {format_amount(total)}, операций: {count}.", steps
+    total = sum(row[1] for row in rows)
+    return f"Расходы по демовыписке:\n{lines}\nВсего — {format_amount(total)}.", steps
+
+
+def _answer_counterparty(bank: dict, query: str) -> tuple[str, list[str]]:
+    alias = counterparty_in_message(query)
+    matches = [item for item in bank["counterparties"] if alias and alias in item["name"].casefold()]
+    if not matches:
+        return "Уточните наименование или УНП контрагента из справочника демобанка.", []
+    lines = "\n".join(
+        f"• {item['name']} · УНП {item['unp']} · счёт {item['reference']} · БИК {item['bic']}"
+        for item in matches
+    )
+    return f"Найдено в справочнике:\n{lines}", ["Прочитан справочник контрагентов (GET /api/bank)."]
 
 
 def _answer_payment_documents(bank: dict, query: str) -> tuple[str, list[str]]:
@@ -549,6 +734,39 @@ class Reaction:
 
 
 REACTIONS = (
+    Reaction("other", "requisites", (
+        r"реквизит\w* организации", r"реквизиты организации",
+    ), _answer_requisites),
+    Reaction("services", "counterparty", (
+        r"контрагент", r"справочник", r"\bунп\b", r"провер\w* (?:унп|контрагент)",
+    ), _answer_counterparty),
+    Reaction("overview", "requisites", (
+        r"реквизит", r"владелец счёта", r"данные счёта",
+    ), _answer_requisites),
+    Reaction("payments", "details", (
+        r"детали поручения", r"карточк\w* поручения", r"поручени\w* №",
+    ), _answer_payment_details),
+    Reaction("payments", "list", (
+        r"какие (?:платёжк|платежк|поручени)", r"список (?:платёж|платеж|поручени|документ)",
+        r"статус\w* (?:плат|поруч|документ)", r"платёжк", r"платежк",
+    ), _answer_payment_list),
+    Reaction("payments", "sms", (
+        r"смс", r"код подтвержд", r"как подтвердить", r"подтверждени\w* плате",
+    ), _answer_sms_flow),
+    Reaction("payments", "cancel", (
+        r"как отменить", r"отмена плате", r"отменить платёж",
+    ), _answer_cancel_payment),
+    Reaction("payments", "create", (
+        r"как создать (?:плат|поручен|документ)", r"создать документ",
+        r"оформить поручение", r"как оформить плат",
+    ), _answer_create_document),
+    Reaction("payments", "check", (
+        r"проверить (?:плат|поручен|реквизит)", r"проверка поручения",
+        r"кнопк\w* провер", r"кнопк\w*\s*«?провер", r"что делает провер",
+    ), _answer_payment_check),
+    Reaction("payments", "repeat", (
+        r"повтор\w* (?:последн\w* )?плат", r"повторить платёж", r"повтор платежа",
+    ), _answer_repeat_payment),
     Reaction("operations", "totals", (
         r"итог\w* (?:по )?выписк", r"оборот\w*", r"сальдо",
         r"сколько (?:поступило|пришло).*(?:списано|ушло)",
@@ -565,20 +783,10 @@ REACTIONS = (
     Reaction("operations", "export", (
         r"csv", r"выгруз", r"экспорт", r"скачать выписк",
     ), _answer_statement_export),
-    Reaction("payments", "sms", (
-        r"смс", r"код подтвержд", r"как подтвердить", r"подтверждени\w* плате",
-    ), _answer_sms_flow),
-    Reaction("payments", "cancel", (
-        r"как отменить", r"отмена плате", r"отменить платёж",
-    ), _answer_cancel_payment),
-    Reaction("payments", "create", (
-        r"как создать (?:плат|поручен|документ)", r"создать документ",
-        r"оформить поручение", r"как оформить плат",
-    ), _answer_create_document),
-    Reaction("payments", "check", (
-        r"проверить (?:плат|поручен|реквизит)", r"проверка поручения",
-        r"кнопк\w* провер", r"что делает провер",
-    ), _answer_payment_check),
+    Reaction("operations", "expenses", (
+        r"доставк", r"печат", r"упаковк", r"аренд", r"оплата по счёт",
+        r"расход\w* по категор", r"сколько (?:ушло|потрат\w*|заплатил\w*|истратил\w*)",
+    ), _answer_expenses),
     Reaction("payroll", "project", (
         r"зарплатн\w* проект",
     ), _answer_salary_project),
@@ -600,11 +808,28 @@ REACTIONS = (
     Reaction("products", "deposit", (
         r"депозит", r"вклад",
     ), _answer_deposit),
+    Reaction("overview", "rates", (
+        r"курс\w* валют", r"котировк\w* валют",
+    ), _answer_rates),
+    Reaction("services", "rates", (
+        r"курс", r"котировк",
+    ), _answer_rates),
+    Reaction("overview", "balance", (
+        r"остаток", r"баланс", r"сколько (?:денег|средств)", r"доступно",
+    ), _answer_balance),
+    Reaction("overview", "accounts", (
+        r"какие.*счета", r"счета у меня", r"список счетов", r"сколько.*счетов",
+        r"счета и остатки", r"все счета",
+    ), _answer_accounts),
+    Reaction("overview", "recent", (
+        r"последние операции", r"последние списания", r"последние поступления",
+        r"последние транзакции",
+    ), _answer_recent),
     Reaction("other", "documents", (
-        r"платёжные документы", r"платежные документы",
+        r"платёжные документы", r"платежные документы", r"документ\w* в работе",
     ), _answer_payment_documents),
     Reaction("settings", "failure", (
-        r"сбой", r"ошибк\w* 500", r"режим сбоя", r"недоступ",
+        r"сбо[йяюе]", r"ошибк\w* 500", r"режим сбоя", r"недоступ",
     ), _answer_failure_mode),
     Reaction("settings", "hide-balances", (
         r"скры(?:ть|ва)\w* (?:остат|баланс)", r"скрыва\w* остат",
@@ -624,6 +849,17 @@ def answer(query: str) -> tuple[str, list[str]] | None:
             title = next(item["title"] for item in SECTIONS if item["id"] == reaction.section)
             return reply, [f"База знаний: раздел «{title}».", *steps]
     return None
+
+
+KB_STEP = re.compile(r"^База знаний: раздел «(.+)»\.$")
+
+
+def section_of(step: str) -> str | None:
+    """Идентификатор раздела по первому шагу ответа базы знаний."""
+    match = KB_STEP.fullmatch(step)
+    if match is None:
+        return None
+    return next((item["id"] for item in SECTIONS if item["title"] == match[1]), None)
 
 
 def where(query: str) -> tuple[str, str] | None:

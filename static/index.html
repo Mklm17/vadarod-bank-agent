@@ -179,27 +179,31 @@
         <section id="payroll" class="view" aria-labelledby="payroll-title" hidden>
           <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="payroll-title" tabindex="-1">Зарплата</h1></div></header>
           <div class="module-stack">
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Зарплата и прочие выплаты</h2>
               <p>Комплексный документ для перечисления выплат сотрудникам</p>
+              <div class="data-list" id="payroll-summary"><p class="empty-state">Загружаем реестр...</p></div>
               <button type="button" class="module-link" data-module="payroll-payments">Перейти к выплатам</button>
             </article>
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Список сотрудников на выплату</h2>
               <p>Направление списка сотрудников без платёжного поручения</p>
+              <div class="data-list" id="employee-list"><p class="empty-state">Загружаем сотрудников...</p></div>
               <button type="button" class="module-link" data-module="employees">Перейти к спискам</button>
             </article>
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Справки</h2>
               <p>Направление справок об исполнении или отсутствии обязательств</p>
+              <div class="data-list" id="certificate-list"><p class="empty-state">Загружаем справки...</p></div>
               <div class="module-actions">
                 <button type="button" class="module-link" data-module="tax-certificate">Об исполнении налоговых обязательств</button>
                 <button type="button" class="module-link" data-module="fund-certificate">Об отсутствии обязательств перед Фондом</button>
               </div>
             </article>
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Зарплатный проект</h2>
               <p>Подключение зарплатного проекта</p>
+              <div class="data-list" id="salary-project"><p class="empty-state">Загружаем проект...</p></div>
               <button type="button" class="module-link" data-module="salary-project">Подробнее о подключении</button>
             </article>
           </div>
@@ -208,15 +212,39 @@
         <section id="products" class="view" aria-labelledby="products-title" hidden>
           <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="products-title" tabindex="-1">Продукты и услуги</h1></div></header>
           <div class="module-stack">
-            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Корпоративные карты</h2><p>Карты бизнеса и связанные счета</p><button type="button" class="module-link" data-module="cards">Посмотреть демокарту</button></article>
-            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>Кредиты</h2><p>Финансирование оборотных средств и развития бизнеса</p><button type="button" class="module-link" data-module="credit">Посмотреть варианты</button></article>
-            <article class="module-card"><h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Депозиты</h2><p>Размещение свободных средств бизнеса</p><button type="button" class="module-link" data-module="deposit">Посмотреть варианты</button></article>
+            <article class="module-card wide">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Корпоративные карты</h2>
+              <p>Карты бизнеса и связанные счета</p>
+              <div class="data-list" id="card-list"><p class="empty-state">Загружаем карты...</p></div>
+              <button type="button" class="module-link" data-module="cards">Посмотреть демокарту</button>
+            </article>
+            <article class="module-card wide">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>Кредиты</h2>
+              <p>Финансирование оборотных средств и развития бизнеса</p>
+              <div class="data-list" id="credit-list"><p class="empty-state">Загружаем кредиты...</p></div>
+              <h3 class="data-subtitle">Доступные программы</h3>
+              <div class="data-list" id="credit-offers"></div>
+              <button type="button" class="module-link" data-module="credit">Посмотреть варианты</button>
+            </article>
+            <article class="module-card wide">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>Депозиты</h2>
+              <p>Размещение свободных средств бизнеса</p>
+              <div class="data-list" id="deposit-list"><p class="empty-state">Загружаем депозиты...</p></div>
+              <h3 class="data-subtitle">Доступные программы</h3>
+              <div class="data-list" id="deposit-offers"></div>
+              <button type="button" class="module-link" data-module="deposit">Посмотреть варианты</button>
+            </article>
           </div>
         </section>
 
         <section id="services" class="view" aria-labelledby="services-title" hidden>
           <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="services-title" tabindex="-1">Сервисы</h1></div></header>
           <div class="module-stack">
+            <article class="module-card wide">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Компании партнёров</h2>
+              <p>Справочник контрагентов демобанка с реквизитами и контактами</p>
+              <div class="data-list" id="partner-list"><p class="empty-state">Загружаем партнёров...</p></div>
+            </article>
             <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg>Проверка контрагента</h2>
               <p>Поиск по наименованию или УНП в справочнике демобанка</p>
@@ -233,8 +261,9 @@
         <section id="other" class="view" aria-labelledby="other-title" hidden>
           <header class="section-banner"><div class="section-heading"><a href="#overview" aria-label="На главную" class="section-back">‹</a><h1 id="other-title" tabindex="-1">Прочее</h1></div></header>
           <div class="module-stack">
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Реквизиты организации</h2><p>Владелец и реквизиты основного расчётного счёта</p>
+              <div class="data-list" id="organization-details"><p class="empty-state">Загружаем реквизиты...</p></div>
               <button type="button" class="module-link" data-account-details disabled>Показать реквизиты</button>
             </article>
             <article class="module-card">
@@ -262,8 +291,9 @@
               <label class="settings-control"><input type="checkbox" id="failure-mode"> Включить режим сбоя API</label>
               <p class="details-status" id="failure-status" role="status"></p>
             </article>
-            <article class="module-card">
+            <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Профиль</h2><p>Реквизиты тестовой организации</p>
+              <div class="data-list" id="profile-details"><p class="empty-state">Загружаем профиль...</p></div>
               <button type="button" class="module-link" data-account-details disabled>Открыть профиль</button>
             </article>
           </div>
@@ -295,11 +325,25 @@
               <h2>Примеры запросов</h2>
               <button class="prompt" type="button">Какой остаток на счёте?</button>
               <button class="prompt" type="button">Покажи все операции в выписке</button>
-              <button class="prompt" type="button">Хватит ли мне денег до конца месяца?</button>
+              <button class="prompt" type="button">Сколько ушло на доставку?</button>
               <button class="prompt" type="button">Повтори последний платёж Кварталу</button>
-              <button class="prompt" type="button">Найди мой последний платёж поставщику</button>
-              <button class="prompt" type="button">Хватит ли мне денег до конца месяца?</button>
-              <button class="prompt" type="button">Какие счета у меня есть?</button>
+              <details class="prompt-more">
+                <summary>Ещё примеры</summary>
+                <div class="prompt-list">
+                  <button class="prompt" type="button">Найди мой последний платёж поставщику</button>
+                  <button class="prompt" type="button">Хватит ли мне денег до конца месяца?</button>
+                  <button class="prompt" type="button">Какие счета у меня есть?</button>
+                  <button class="prompt" type="button">Сколько потратил на печать и упаковку?</button>
+                  <button class="prompt" type="button">Сколько оплачено по счетам?</button>
+                  <button class="prompt" type="button">Подготовь платёж Принтком на 320,50 BYN за упаковку</button>
+                  <button class="prompt" type="button">Ноябрьская аренда уже оплачена?</button>
+                  <button class="prompt" type="button">Сколько я заплатил РандТрансу за ноябрь 2026?</button>
+                  <button class="prompt" type="button">Сделай сводку за ноябрь 2026</button>
+                  <button class="prompt" type="button">Сделай платёж Принткому</button>
+                  <button class="prompt" type="button">Покажи поступления от БелМаркета за октябрь 2026</button>
+                  <button class="prompt" type="button">Сколько сотрудников в зарплатном реестре?</button>
+                </div>
+              </details>
               <a class="text-link" href="#operations">Открыть выписку <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
             </aside>
           </div>
@@ -343,6 +387,7 @@
         <fieldset>
           <legend>Плательщик</legend>
           <p id="document-account"></p>
+          <label>Вид платежа <select id="document-type"><option value="">Выберите вид платежа</option></select></label>
           <label>Сумма, BYN <input id="document-amount" name="amount" inputmode="decimal" maxlength="12" required placeholder="0,00" autocomplete="off"></label>
           <label>Назначение платежа <textarea name="purpose" maxlength="140" rows="3" required></textarea></label>
         </fieldset>

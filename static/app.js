@@ -19,6 +19,11 @@ const documentForm = document.querySelector("#document-form");
 const documentStatus = document.querySelector("#document-status");
 const recipientMode = document.querySelector("#recipient-mode");
 const directoryRecipient = document.querySelector("#document-recipient");
+const documentType = document.querySelector("#document-type");
+documentType.addEventListener("change", () => {
+  const type = bankState?.payment_types?.find((item) => item.id === documentType.value);
+  if (type) documentForm.elements.purpose.value = type.purpose;
+});
 const manualFields = document.querySelector("#manual-fields");
 const manualInputs = [...manualFields.querySelectorAll("input")];
 const closeDocument = document.querySelector("#close-document");
@@ -502,6 +507,10 @@ function renderBank(state) {
   }));
   if (state.accounts.some((entry) => entry.reference === previous)) statementAccount.value = previous;
   renderAccounts();
+  renderPayroll();
+  renderProducts();
+  renderPartners();
+  renderOrganization();
   const pending = payments.filter((payment) => payment.status === "awaiting").length;
   document.querySelector("#payment-note").textContent = pending
     ? "Ожидают подтверждения: " + pending
@@ -568,6 +577,104 @@ failureMode.addEventListener("change", async () => {
 });
 
 loadFailureMode();
+
+function dataRow(title, meta, value, badge) {
+  const row = element("div", "data-row");
+  const main = element("div", "data-main");
+  main.append(element("strong", "", title));
+  if (meta) main.append(element("span", "", meta));
+  row.append(main);
+  if (badge) row.append(element("span", "data-badge", badge));
+  if (value) row.append(element("strong", "data-value", value));
+  return row;
+}
+
+function renderPayroll() {
+  const payroll = bankState.payroll;
+  const employees = payroll.employees;
+  const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
+  document.querySelector("#payroll-summary").replaceChildren(
+    dataRow(payroll.registry, "Сотрудников: " + employees.length + " · выплата 5-го числа", formatAmount(total) + " BYN", "Черновик"),
+  );
+  document.querySelector("#employee-list").replaceChildren(...employees.map((employee) =>
+    dataRow(
+      employee.number + ". " + employee.name,
+      employee.position + " · " + employee.department + " · с " + formatDate(employee.hire_date) + " · счёт " + employee.payout_account,
+      formatAmount(employee.amount_minor) + " BYN",
+    )
+  ));
+  document.querySelector("#certificate-list").replaceChildren(...payroll.certificates.map((certificate) =>
+    dataRow(certificate.title, certificate.document + " · действительна до " + formatDate(certificate.valid_until), "", certificate.status)
+  ));
+  const project = payroll.salary_project_info;
+  document.querySelector("#salary-project").replaceChildren(
+    dataRow(payroll.salary_project, project.bank + " · день выплаты: " + project.payout_day, "", project.status),
+    dataRow("Сотрудники в проекте", project.note, String(project.employees)),
+  );
+}
+
+function renderProducts() {
+  document.querySelector("#card-list").replaceChildren(...bankState.cards.map((card) =>
+    dataRow(
+      card.title + " " + card.number,
+      card.holder + " · счёт " + card.reference + " · действует до " + card.expires,
+      formatAmount(card.limit_minor) + " " + card.currency,
+      card.status,
+    )
+  ));
+  document.querySelector("#credit-list").replaceChildren(...bankState.credits.map((credit) =>
+    dataRow(
+      credit.product,
+      credit.id + " · " + credit.rate + " · до " + formatDate(credit.maturity) + " · " + credit.purpose,
+      formatAmount(credit.outstanding_minor) + " из " + formatAmount(credit.amount_minor) + " BYN",
+      credit.status,
+    )
+  ));
+  document.querySelector("#credit-offers").replaceChildren(...bankState.credit_offers.map((offer) =>
+    dataRow(offer.title, offer.limit + " · " + offer.rate + " · " + offer.term + " · " + offer.security + ". " + offer.note)
+  ));
+  document.querySelector("#deposit-list").replaceChildren(...bankState.deposits.map((deposit) =>
+    dataRow(
+      deposit.product,
+      deposit.id + " · " + deposit.rate + " · до " + formatDate(deposit.maturity) + " · автопродление: " + deposit.auto_renewal,
+      formatAmount(deposit.amount_minor) + " BYN",
+      deposit.status,
+    )
+  ));
+  document.querySelector("#deposit-offers").replaceChildren(...bankState.deposit_offers.map((offer) =>
+    dataRow(offer.title, offer.min_amount + " · " + offer.rate + " · " + offer.term + " · " + offer.payout + ". " + offer.note)
+  ));
+}
+
+function renderPartners() {
+  document.querySelector("#partner-list").replaceChildren(...bankState.counterparties.map((partner) =>
+    dataRow(
+      partner.name,
+      "УНП " + partner.unp + " · счёт " + partner.reference + " · " + partner.category + " · " + partner.contract,
+      partner.contact + " · " + partner.phone,
+      partner.status,
+    )
+  ));
+}
+
+function renderOrganization() {
+  const organization = bankState.organization;
+  const rows = [
+    ["Полное наименование", organization.name],
+    ["УНП", organization.unp],
+    ["Регистрация", organization.registration],
+    ["Адрес", organization.address],
+    ["Руководитель", organization.director],
+    ["Главный бухгалтер", organization.accountant],
+    ["Телефон", organization.phone],
+    ["Электронная почта", organization.email],
+    ["Деятельность", organization.activity],
+    ["Расчётный счёт", bankState.account.reference + " · " + bankState.account.currency],
+  ];
+  const list = rows.map(([label, value]) => dataRow(label, value));
+  document.querySelector("#organization-details").replaceChildren(...list);
+  document.querySelector("#profile-details").replaceChildren(...list.map((row) => row.cloneNode(true)));
+}
 
 function renderAccounts() {
   if (!bankState) return;
@@ -642,6 +749,13 @@ for (const button of newPaymentButtons) {
   button.addEventListener("click", () => {
     documentForm.reset();
     toggleRecipientFields();
+    const typeStart = element("option", "", "Выберите вид платежа");
+    typeStart.value = "";
+    documentType.replaceChildren(typeStart, ...(bankState.payment_types ?? []).map((type) => {
+      const option = element("option", "", type.title);
+      option.value = type.id;
+      return option;
+    }));
     const start = element("option", "", "Выберите контрагента");
     start.value = "";
     directoryRecipient.replaceChildren(start, ...bankState.counterparties.map((recipient) => {
@@ -722,36 +836,52 @@ function showAccountDetails() {
 }
 for (const button of accountDetailButtons) button.addEventListener("click", showAccountDetails);
 
-const demoEmployees = [
-  { name: "Сотрудник DEMO-01", amount: 92000 },
-  { name: "Сотрудник DEMO-02", amount: 78000 },
-];
-const moduleDetails = {
-  "payroll-payments": ["Зарплата и прочие выплаты", [
-    ["Реестр", "Демо № 01"], ["Статус", "Черновик"],
-    ["Сотрудников", String(demoEmployees.length)],
-    ["Итого", formatAmount(demoEmployees.reduce((sum, employee) => sum + employee.amount, 0)) + " BYN"],
-  ]],
-  employees: ["Список сотрудников на выплату",
-    demoEmployees.map((employee) => [employee.name, formatAmount(employee.amount) + " BYN"])],
-  "tax-certificate": ["Об исполнении налоговых обязательств", [
-    ["Документ", "Образец DEMO-01"], ["Статус", "Демонстрационная справка"],
-  ]],
-  "fund-certificate": ["Об отсутствии обязательств перед Фондом", [
-    ["Документ", "Образец DEMO-02"], ["Статус", "Демонстрационная справка"],
-  ]],
-  "salary-project": ["Зарплатный проект", [
-    ["Сотрудники", "Демореестр"], ["Доступные данные", "Список сотрудников и суммы выплат"],
-  ]],
-  cards: ["Корпоративные карты", [
-    ["Карта", "Демокарта •• 4815"], ["Счёт", "DEMO-BYN-4815"], ["Валюта", "BYN"],
-  ]],
-  credit: ["Кредиты", [["Демокаталог", "Оборотное и инвестиционное финансирование"]]],
-  deposit: ["Депозиты", [["Демокаталог", "Срочный депозит для бизнеса"]]],
-};
+function moduleDetails() {
+  const employees = bankState?.payroll?.employees ?? [];
+  const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
+  const credits = bankState?.credits ?? [];
+  const deposits = bankState?.deposits ?? [];
+  const cards = bankState?.cards ?? [];
+  return {
+    "payroll-payments": ["Зарплата и прочие выплаты", [
+      ["Реестр", bankState?.payroll?.registry ?? "—"], ["Статус", "Черновик"],
+      ["Сотрудников", String(employees.length)],
+      ["Итого", formatAmount(total) + " BYN"],
+    ]],
+    employees: ["Список сотрудников на выплату",
+      employees.map((employee) => [
+        employee.number + ". " + employee.name + " · " + employee.position,
+        formatAmount(employee.amount_minor) + " BYN",
+      ])],
+    "tax-certificate": ["Об исполнении налоговых обязательств", [
+      ["Документ", "Образец DEMO-01"], ["Статус", "Демонстрационная справка"],
+    ]],
+    "fund-certificate": ["Об отсутствии обязательств перед Фондом", [
+      ["Документ", "Образец DEMO-02"], ["Статус", "Демонстрационная справка"],
+    ]],
+    "salary-project": ["Зарплатный проект", [
+      ["Сотрудники", "Демореестр"], ["Доступные данные", "Список сотрудников и суммы выплат"],
+    ]],
+    cards: ["Корпоративные карты",
+      cards.map((card) => [
+        card.title + " " + card.number + " · " + card.holder,
+        formatAmount(card.limit_minor) + " " + card.currency + " · " + card.status,
+      ])],
+    credit: ["Кредиты",
+      credits.map((credit) => [
+        credit.product + " · " + credit.id,
+        formatAmount(credit.outstanding_minor) + " из " + formatAmount(credit.amount_minor) + " BYN · " + credit.status,
+      ])],
+    deposit: ["Депозиты",
+      deposits.map((deposit) => [
+        deposit.product + " · " + deposit.id,
+        formatAmount(deposit.amount_minor) + " BYN · " + deposit.status,
+      ])],
+  };
+}
 
 for (const button of document.querySelectorAll("[data-module]")) {
-  button.addEventListener("click", () => showDetails(...moduleDetails[button.dataset.module]));
+  button.addEventListener("click", () => showDetails(...moduleDetails()[button.dataset.module]));
 }
 
 document.querySelector("#counterparty-search").addEventListener("submit", (event) => {

@@ -17,7 +17,7 @@
   --amber-light: #fff1da;
   --radius: 16px;
   --header-height: 57px;
-  --sidebar-width: 92px;
+  --sidebar-width: 216px;
   font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
 }
 
@@ -50,9 +50,9 @@ button:disabled { cursor: default; opacity: .6; }
 .brand strong { font-size: 1.3rem; font-weight: 760; }
 .brand-mark { flex: none; width: 32px; height: 32px; }
 .navigation { display: grid; }
-.navigation a { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-height: clamp(66px, calc((100dvh - var(--header-height)) / 8), 100px); padding: 8px 5px; color: #535b65; text-align: center; text-decoration: none; font-size: .77rem; font-weight: 650; line-height: 1.15; }
-.navigation a + a::before { position: absolute; top: 0; left: 32%; right: 32%; border-top: 1px solid #dcdfe2; content: ""; }
-.navigation .icon { width: 29px; height: 29px; color: #737d86; }
+.navigation a { position: relative; display: flex; align-items: center; justify-content: flex-start; gap: 11px; min-height: 46px; padding: 9px 14px; color: #535b65; text-align: left; text-decoration: none; font-size: .9rem; font-weight: 650; line-height: 1.25; }
+.navigation a + a::before { position: absolute; top: 0; left: 14px; right: 14px; border-top: 1px solid #dcdfe2; content: ""; }
+.navigation .icon { width: 22px; height: 22px; color: #737d86; }
 .navigation a:hover, .navigation a[aria-current] { background: var(--rail-active); color: #252a30; }
 .navigation a[aria-current] .icon { color: var(--brand); }
 .navigation a:focus-visible { outline-offset: -3px; }
@@ -75,6 +75,18 @@ button:disabled { cursor: default; opacity: .6; }
 .module-card h2 { display: flex; align-items: center; gap: 12px; font-size: clamp(1.06rem, 2.3vw, 1.28rem); font-weight: 600; color: #333a43; }
 .module-card h2 .icon { color: #617283; }
 .module-card p { margin-top: 10px; color: #536274; }
+.module-card.wide { width: min(100%, 980px); }
+.data-subtitle { margin-top: 18px; font-size: .95rem; font-weight: 700; color: #333a43; }
+.data-list { display: grid; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.data-list:empty { display: none; }
+.data-row { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; align-items: center; gap: 6px 16px; padding: 10px 13px; }
+.data-row + .data-row { border-top: 1px solid var(--line); }
+.data-main { min-width: 0; }
+.data-main strong, .data-main span { display: block; overflow-wrap: anywhere; }
+.data-main strong { font-size: .9rem; }
+.data-main span { color: var(--muted); font-size: .78rem; }
+.data-value { white-space: nowrap; font-size: .88rem; font-variant-numeric: tabular-nums; }
+.data-badge { padding: 2px 7px; border-radius: 5px; background: var(--green-light); color: var(--green); font-size: .73rem; font-weight: 650; white-space: nowrap; }
 .module-link { display: inline-block; padding: 0; margin-top: 16px; border: 0; background: transparent; color: #135bb8; text-align: left; text-decoration: none; }
 .module-link:hover { text-decoration: underline; text-underline-offset: .2em; }
 .module-actions { display: grid; justify-items: start; gap: 0; }
@@ -216,7 +228,7 @@ dialog::backdrop { background: #0b382775; }
 @media (max-width: 780px) {
   .sidebar { z-index: 2; inset: auto 0 0; width: auto; border: 0; border-top: 1px solid var(--line); overflow: visible; }
   .navigation { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; padding-bottom: env(safe-area-inset-bottom); }
-  .navigation a { padding: 4px 2px; min-height: 38px; gap: 2px; font-size: .66rem; }
+  .navigation a { flex-direction: column; justify-content: center; gap: 2px; min-height: 38px; padding: 4px 2px; text-align: center; font-size: .66rem; line-height: 1.15; }
   .navigation a + a::before { display: none; }
   .navigation a .icon { width: 17px; height: 17px; }
   .shell { margin-left: 0; }
@@ -244,6 +256,9 @@ dialog::backdrop { background: #0b382775; }
   .account-row { padding-inline: 12px; }
   .account-row .text-link, .account-row .row-amount { font-size: .78rem; }
   .recipient-grid { grid-template-columns: minmax(0, 1fr); }
+  .data-row { grid-template-columns: minmax(0, 1fr) max-content; }
+  .data-badge { grid-column: 2; grid-row: 1; }
+  .data-value { grid-column: 1 / span 2; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

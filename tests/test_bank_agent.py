@@ -1,8 +1,12 @@
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from bank_mock import expense_kind, format_amount, get_bank_state
+from knowledge_base import REACTIONS, SECTIONS, snapshot
 from main import ChatRequest, chat
 from openrouter_intent import _intent_prompt, choose_bank_tool
 
@@ -118,3 +122,110 @@ class BankAgentTests(unittest.TestCase):
             self.assertEqual(ready.pending_payment["status"], "awaiting")
             self.assertEqual(create.call_args.args[1:], (25000, "Оплата упаковки"))
         self.assertEqual(proposed.bank_state["account"]["balance_minor"], ready.bank_state["account"]["balance_minor"])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_every_section_function_answers_with_its_section(self, _choose):
+        for section in SECTIONS:
+            for function in section["functions"]:
+                with self.subTest(section=section["id"], function=function["id"]):
+                    result = chat(ChatRequest(message=function["examples"][0], conversation_id=uuid4()))
+                    self.assertTrue(result.reply.strip())
+                    self.assertNotIn("Не понял запрос", result.reply)
+                    self.assertEqual(result.sources, [section["id"]])
+
+    def test_reactions_cover_section_functions(self):
+        known = {(section["id"], function["id"]) for section in SECTIONS for function in section["functions"]}
+        patterns = {
+            (section["id"], function["id"]): function["patterns"]
+            for section in snapshot()["sections"] for function in section["functions"]
+        }
+        for reaction in REACTIONS:
+            with self.subTest(reaction=(reaction.section, reaction.function)):
+                self.assertIn((reaction.section, reaction.function), known)
+        for key in known:
+            with self.subTest(function=key):
+                self.assertTrue(patterns[key])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_statement_totals_without_period_use_operations(self, _choose):
+        totals = chat(ChatRequest(message="Итоги по выписке", conversation_id=uuid4()))
+        self.assertIn("Поступления", totals.reply)
+        self.assertNotIn("За какой период", totals.reply)
+        self.assertEqual(totals.sources, ["operations"])
+        period = chat(ChatRequest(message="Итоги по выписке за ноябрь 2026", conversation_id=uuid4()))
+        self.assertTrue(period.reply.startswith("Сводка с 01.11.2026 по 30.11.2026"))
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_requisites_answers_show_owner_and_account(self, _choose):
+        for message, section in (("Покажи реквизиты", "overview"), ("Реквизиты организации", "other")):
+            with self.subTest(message=message):
+                result = chat(ChatRequest(message=message, conversation_id=uuid4()))
+                self.assertIn("ИП Алексей Ланской", result.reply)
+                self.assertIn("DEMO-BYN-4812", result.reply)
+                self.assertNotIn("DEMO-RUB-4813", result.reply)
+                self.assertEqual(result.sources, [section])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_delivery_expenses_use_dynamic_operations(self, _choose):
+        bank = get_bank_state()
+        rows = [
+            item for item in bank["operations"]
+            if item["amount_minor"] < 0 and expense_kind(item["purpose"]) == "Доставка"
+        ]
+        self.assertTrue(rows)
+        total = sum(-item["amount_minor"] for item in rows)
+        first = chat(ChatRequest(message="Сколько ушло на доставку?", conversation_id=uuid4()))
+        second = chat(ChatRequest(message="Сколько ушло на доставку?", conversation_id=uuid4()))
+        self.assertIn(format_amount(total), first.reply)
+        self.assertIn(f"операций: {len(rows)}", first.reply)
+        self.assertEqual(first.reply, second.reply)
+        self.assertEqual(first.sources, ["operations"])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_unknown_request_gets_short_fallback(self, _choose):
+        result = chat(ChatRequest(message="Расскажи анекдот про бухгалтера", conversation_id=uuid4()))
+        self.assertTrue(result.reply.startswith("Не понял запрос"))
+        for title in ("Настройки", "Зарплата", "Продукты и услуги", "Сервисы", "Прочее", "Выписка"):
+            self.assertNotIn(title, result.reply)
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_generic_supplier_lookup_uses_demo_counterparty(self, _choose):
+        found = chat(ChatRequest(message="Найди мой последний платёж поставщику", conversation_id=uuid4()))
+        self.assertIn("ООО «Квартал»", found.reply)
+        self.assertIn("950,00 BYN", found.reply)
+        self.assertIsNone(found.pending_payment)
+        repeated = chat(ChatRequest(message="Повтори последний платёж поставщику", conversation_id=uuid4()))
+        self.assertEqual(repeated.pending_payment["name"], "ООО «Квартал»")
+        self.assertEqual(found.bank_state["account"]["balance_minor"], repeated.bank_state["account"]["balance_minor"])
+        exact = chat(ChatRequest(message="Найди мой последний платёж Принткому", conversation_id=uuid4()))
+        self.assertIn("ООО «Принтком»", exact.reply)
+        unknown = chat(ChatRequest(message="Найди мой последний платёж бухгалтеру", conversation_id=uuid4()))
+        self.assertIn("Контрагент не найден", unknown.reply)
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_routes_keep_single_primary_source(self, _choose):
+        lookup = chat(ChatRequest(message="Найди мой последний платёж Кварталу", conversation_id=uuid4()))
+        self.assertEqual(lookup.sources, ["operations"])
+        draft = chat(ChatRequest(message="Повтори последний платёж Кварталу", conversation_id=uuid4()))
+        self.assertEqual(draft.sources, ["payments"])
+        self.assertIsNotNone(draft.pending_payment)
+        balance = chat(ChatRequest(message="Какой остаток на счёте?", conversation_id=uuid4()))
+        self.assertEqual(balance.sources, ["overview"])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_forecast_combines_overview_and_operations(self, _choose):
+        forecast = chat(ChatRequest(message="Хватит ли мне денег до конца месяца?", conversation_id=uuid4()))
+        self.assertEqual(forecast.sources, ["overview", "operations"])
+
+    def test_chat_sidebar_shows_four_prompts_and_hides_the_rest(self):
+        page = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+        side = page.split('<aside class="panel chat-side">', 1)[1].split("</aside>", 1)[0]
+        visible, hidden = side.split('<details class="prompt-more">', 1)
+        shown = re.findall(r'class="prompt"[^>]*>([^<]+)<', visible)
+        self.assertEqual(len(shown), 4)
+        self.assertEqual(len(set(shown)), 4)
+        self.assertIn('class="prompt-list"', hidden)
+        self.assertIn("<summary>Ещё примеры</summary>", hidden)
+        extra = re.findall(r'class="prompt"[^>]*>([^<]+)<', hidden)
+        self.assertEqual(len(extra), 12)
+        self.assertEqual(len(shown + extra), len(set(shown + extra)))

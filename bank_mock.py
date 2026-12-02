@@ -37,28 +37,167 @@ DEMO_RECURRING_DEBITS = (
 )
 
 PAYROLL_EMPLOYEES = (
-    {"name": "Сотрудник DEMO-01", "amount_minor": 92000},
-    {"name": "Сотрудник DEMO-02", "amount_minor": 78000},
+    {"number": 1, "name": "Ланская Марина Сергеевна", "position": "Главный бухгалтер",
+     "department": "Бухгалтерия", "hire_date": "2021-02-01", "payout_account": "•• 1204",
+     "amount_minor": 145000},
+    {"number": 2, "name": "Ковалёв Дмитрий Андреевич", "position": "Менеджер по продажам",
+     "department": "Продажи", "hire_date": "2022-06-13", "payout_account": "•• 3317",
+     "amount_minor": 125000},
+    {"number": 3, "name": "Савицкая Елена Викторовна", "position": "Дизайнер",
+     "department": "Производство", "hire_date": "2023-01-09", "payout_account": "•• 5082",
+     "amount_minor": 110000},
+    {"number": 4, "name": "Борисевич Артём Игоревич", "position": "Печатник",
+     "department": "Производство", "hire_date": "2022-09-05", "payout_account": "•• 7741",
+     "amount_minor": 98000},
+    {"number": 5, "name": "Новик Ольга Петровна", "position": "Кладовщик",
+     "department": "Логистика", "hire_date": "2024-03-18", "payout_account": "•• 6620",
+     "amount_minor": 85000},
+    {"number": 6, "name": "Тарасевич Сергей Николаевич", "position": "Курьер",
+     "department": "Логистика", "hire_date": "2024-11-11", "payout_account": "•• 2198",
+     "amount_minor": 76000},
 )
 
 PAYROLL = {
-    "registry": "Демо № 01",
+    "registry": "Реестр № 12",
     "status": "draft",
     "employees": PAYROLL_EMPLOYEES,
     "certificates": (
         {"id": "tax-certificate", "title": "Об исполнении налоговых обязательств",
-         "document": "Образец DEMO-01"},
+         "document": "Образец DEMO-01", "issued": "2026-12-01", "valid_until": "2027-03-01",
+         "status": "Доступна"},
         {"id": "fund-certificate", "title": "Об отсутствии обязательств перед Фондом",
-         "document": "Образец DEMO-02"},
+         "document": "Образец DEMO-02", "issued": "2026-12-01", "valid_until": "2027-03-01",
+         "status": "Доступна"},
     ),
     "salary_project": "Демореестр",
+    "salary_project_info": {
+        "status": "Не подключён",
+        "bank": "СберБизнес Беларусь",
+        "employees": 6,
+        "payout_day": "5-е число месяца",
+        "note": "Доступен демореестр со списком сотрудников и суммами выплат.",
+    },
 }
+
+CREDIT_LINES = (
+    {"id": "CR-2026-014", "product": "Оборотный кредит «Бизнес-Оборот»",
+     "amount_minor": 5000000, "outstanding_minor": 3125000, "rate": "11,5% годовых",
+     "term": "24 месяца", "opened": "2026-03-15", "maturity": "2028-03-15",
+     "next_payment": "2026-12-15", "next_payment_minor": 312500,
+     "status": "Действующий", "purpose": "Пополнение оборотных средств"},
+    {"id": "CR-2025-087", "product": "Инвестиционный кредит «Развитие»",
+     "amount_minor": 12000000, "outstanding_minor": 8400000, "rate": "10,9% годовых",
+     "term": "36 месяцев", "opened": "2025-09-01", "maturity": "2028-09-01",
+     "next_payment": "2026-12-01", "next_payment_minor": 420000,
+     "status": "Действующий", "purpose": "Покупка печатного оборудования"},
+    {"id": "CR-2024-052", "product": "Микрокредит «Старт»",
+     "amount_minor": 2000000, "outstanding_minor": 0, "rate": "13,5% годовых",
+     "term": "12 месяцев", "opened": "2024-06-10", "maturity": "2025-06-10",
+     "next_payment": None, "next_payment_minor": 0,
+     "status": "Погашен", "purpose": "Запуск направления полиграфии"},
+)
+
+CREDIT_OFFERS = (
+    {"id": "overdraft", "title": "Овердрафт «Быстрый»", "limit": "до 30 000 BYN",
+     "rate": "от 12,9% годовых", "term": "до 12 месяцев", "security": "Без залога",
+     "note": "Закрывает кассовые разрывы на расчётном счёте."},
+    {"id": "working-capital", "title": "Кредит «Бизнес-Оборот»", "limit": "до 150 000 BYN",
+     "rate": "от 11,5% годовых", "term": "до 24 месяцев", "security": "Поручительство",
+     "note": "Финансирование закупок материалов и упаковки."},
+    {"id": "investment", "title": "Инвестиционный кредит", "limit": "до 500 000 BYN",
+     "rate": "от 10,9% годовых", "term": "до 60 месяцев", "security": "Залог оборудования",
+     "note": "Покупка техники и расширение производства."},
+    {"id": "credit-line", "title": "Возобновляемая кредитная линия", "limit": "до 200 000 BYN",
+     "rate": "от 11,9% годовых", "term": "12 месяцев", "security": "Залог товаров в обороте",
+     "note": "Лимит восстанавливается по мере погашения."},
+)
+
+DEPOSITS = (
+    {"id": "DEP-2026-007", "product": "Срочный депозит «Стабильный»",
+     "amount_minor": 8000000, "rate": "8,2% годовых", "opened": "2026-07-01",
+     "maturity": "2027-01-01", "interest_minor": 328000, "status": "Действующий",
+     "auto_renewal": "Нет", "reference": "DEMO-DEP-007"},
+    {"id": "DEP-2026-011", "product": "Срочный депозит «Партнёрский»",
+     "amount_minor": 4500000, "rate": "7,8% годовых", "opened": "2026-11-01",
+     "maturity": "2027-05-01", "interest_minor": 175500, "status": "Действующий",
+     "auto_renewal": "Да", "reference": "DEMO-DEP-011"},
+    {"id": "DEP-2026-003", "product": "Срочный депозит «Гибкий»",
+     "amount_minor": 2500000, "rate": "6,5% годовых", "opened": "2026-04-12",
+     "maturity": "2026-10-12", "interest_minor": 81250, "status": "Закрыт",
+     "auto_renewal": "Нет", "reference": "DEMO-DEP-003"},
+)
+
+DEPOSIT_OFFERS = (
+    {"id": "stable", "title": "«Стабильный»", "min_amount": "от 5 000 BYN",
+     "rate": "8,2% годовых", "term": "6 месяцев", "payout": "В конце срока",
+     "note": "Фиксированная ставка без пополнения и снятия."},
+    {"id": "flexible", "title": "«Гибкий»", "min_amount": "от 1 000 BYN",
+     "rate": "6,5% годовых", "term": "3 месяца", "payout": "Ежемесячно",
+     "note": "Допускается частичное снятие без потери процентов."},
+    {"id": "partner", "title": "«Партнёрский»", "min_amount": "от 20 000 BYN",
+     "rate": "7,8% годовых", "term": "6 месяцев", "payout": "В конце срока",
+     "note": "Автоматическое продление на новый срок."},
+    {"id": "savings", "title": "«Накопительный»", "min_amount": "от 500 BYN",
+     "rate": "5,9% годовых", "term": "12 месяцев", "payout": "В конце срока",
+     "note": "Пополнение без ограничений, снятие — в конце срока."},
+)
+
+CARDS = (
+    {"id": "card-4815", "title": "Корпоративная карта «Бизнес»", "number": "•• 4815",
+     "reference": "DEMO-BYN-4815", "currency": "BYN", "limit_minor": 500000,
+     "holder": "Ланской Алексей Викторович", "expires": "09/28", "status": "Активна"},
+    {"id": "card-4817", "title": "Корпоративная карта «Бизнес»", "number": "•• 4817",
+     "reference": "DEMO-BYN-4815", "currency": "BYN", "limit_minor": 200000,
+     "holder": "Ланская Марина Сергеевна", "expires": "03/27", "status": "Активна"},
+    {"id": "card-4818", "title": "Корпоративная карта «Бизнес»", "number": "•• 4818",
+     "reference": "DEMO-BYN-4815", "currency": "BYN", "limit_minor": 150000,
+     "holder": "Ковалёв Дмитрий Андреевич", "expires": "11/26", "status": "Заблокирована"},
+)
+
+ORGANIZATION = {
+    "name": "ИП Роберт Левацкий",
+    "short_name": "ИП Ланской А. В.",
+    "unp": "DEMO-UNP-777",
+    "registration": "Свидетельство о регистрации № DEMO-REG-4812 от 12.03.2019",
+    "address": "220089, г. Минск, ул. Демонстрационная, 12, офис 4",
+    "director": "Ланской Алексей Викторович",
+    "accountant": "Ланская Марина Сергеевна",
+    "phone": "+375 (17) 200-48-12",
+    "email": "demo@vadarod.example",
+    "activity": "Полиграфия, упаковка и доставка тиражей",
+}
+
+PAYMENT_TYPES = (
+    {"id": "rent", "title": "Аренда помещения", "category": "Аренда",
+     "purpose": "Аренда мастерской за ноябрь 2026"},
+    {"id": "utilities", "title": "Коммунальные услуги", "category": "Коммунальные",
+     "purpose": "Коммунальные услуги за ноябрь 2026"},
+    {"id": "communication", "title": "Связь и интернет", "category": "Связь",
+     "purpose": "Связь и интернет за ноябрь 2026"},
+    {"id": "delivery", "title": "Доставка и логистика", "category": "Поставщики",
+     "purpose": "Доставка тиража по заказу № 26"},
+    {"id": "printing", "title": "Печать и полиграфия", "category": "Поставщики",
+     "purpose": "Печать буклетов по счёту № 41"},
+    {"id": "packaging", "title": "Упаковка", "category": "Поставщики",
+     "purpose": "Упаковка продукции по счёту № 42"},
+    {"id": "materials", "title": "Материалы и сырьё", "category": "Поставщики",
+     "purpose": "Оплата материалов по счёту № 18"},
+    {"id": "taxes", "title": "Налоги и сборы", "category": "Налоги",
+     "purpose": "Налог при УСН за III квартал 2026"},
+    {"id": "salary", "title": "Зарплата и выплаты", "category": "Зарплата",
+     "purpose": "Зарплата за ноябрь 2026"},
+    {"id": "bank_fee", "title": "Банковская комиссия", "category": "Комиссии",
+     "purpose": "Комиссия за расчётно-кассовое обслуживание"},
+)
 
 PRODUCTS = (
     {"id": "cards", "title": "Корпоративные карты", "card": "Демокарта •• 4815",
-     "reference": "DEMO-BYN-4815", "currency": "BYN"},
-    {"id": "credit", "title": "Кредиты", "catalog": "Оборотное и инвестиционное финансирование"},
-    {"id": "deposit", "title": "Депозиты", "catalog": "Срочный депозит для бизнеса"},
+     "reference": "DEMO-BYN-4815", "currency": "BYN", "count": len(CARDS),
+     "catalog": "Карты бизнеса и связанные счета"},
+    {"id": "credit", "title": "Кредиты", "count": len(CREDIT_LINES),
+     "catalog": "Оборотное и инвестиционное финансирование"},
+    {"id": "deposit", "title": "Депозиты", "count": len(DEPOSITS),
+     "catalog": "Срочный депозит для бизнеса"},
 )
 
 OTHER_OPERATIONS = {
@@ -119,6 +258,14 @@ PAYMENTS = [
      "purpose": "Аренда мастерской за ноябрь", "amount_minor": 95000,
      "status": "completed", "reference": "DEMO-BYN-3921", "category": "Аренда",
      "unp": "DEMO-UNP-002", "bic": "DEMO-BIC"},
+    {"id": "015", "date": "2026-12-01", "name": "ООО «ТелеНет»",
+     "purpose": "Связь и интернет за ноябрь 2026", "amount_minor": 14500,
+     "status": "awaiting", "reference": "DEMO-BYN-0104", "category": "Связь",
+     "unp": "DEMO-UNP-104", "bic": "DEMO-BIC"},
+    {"id": "016", "date": "2026-12-01", "name": "Инспекция МНС по г. Минску",
+     "purpose": "Налог при УСН за III квартал 2026", "amount_minor": 124000,
+     "status": "draft", "reference": "DEMO-BYN-9001", "category": "Налоги",
+     "unp": "DEMO-UNP-900", "bic": "DEMO-BIC"},
 ]
 
 LOCK = Lock()
@@ -127,26 +274,46 @@ FAILURE = {"enabled": False}
 
 COUNTERPARTIES = {
     "принтком": {"name": "ООО «Принтком»", "reference": "DEMO-BYN-7340",
-                 "unp": "DEMO-UNP-001", "bic": "DEMO-BIC", "category": "Поставщики"},
+                 "unp": "DEMO-UNP-001", "bic": "DEMO-BIC", "category": "Поставщики",
+                 "contact": "Сидорова Анна Петровна", "phone": "+375 (17) 210-73-40",
+                 "address": "г. Минск, ул. Промышленная, 8",
+                 "contract": "Договор поставки № 14-2026", "status": "Активный", "since": "2022-04-18"},
     "квартал": {"name": "ООО «Квартал»", "reference": "DEMO-BYN-3921",
-                "unp": "DEMO-UNP-002", "bic": "DEMO-BIC", "category": "Аренда"},
+                "unp": "DEMO-UNP-002", "bic": "DEMO-BIC", "category": "Аренда",
+                "contact": "Мельник Игорь Васильевич", "phone": "+375 (17) 239-21-05",
+                "address": "г. Минск, ул. Квартальная, 3",
+                "contract": "Договор аренды № 7-2026", "status": "Активный", "since": "2021-11-01"},
     "модуль": {"name": "ООО «Модуль»", "reference": "DEMO-BYN-1765",
-               "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики"},
+               "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики",
+               "contact": "Гурская Наталья Олеговна", "phone": "+375 (17) 217-65-12",
+               "address": "г. Минск, пр-т Независимости, 44",
+               "contract": "Договор поставки № 22-2026", "status": "Активный", "since": "2023-02-10"},
+    "имнс": {"name": "Инспекция МНС по г. Минску", "reference": "DEMO-BYN-9001",
+             "unp": "DEMO-UNP-900", "bic": "DEMO-BIC", "category": "Налоги",
+             "contact": "Отдел камеральных проверок", "phone": "+375 (17) 229-00-00",
+             "address": "г. Минск, ул. Налоговая, 1",
+             "contract": "Уведомление № 9001", "status": "Государственный орган", "since": None},
+    "фсзн": {"name": "Фонд социальной защиты населения", "reference": "DEMO-BYN-9002",
+             "unp": "DEMO-UNP-901", "bic": "DEMO-BIC", "category": "Налоги",
+             "contact": "Отдел администрирования", "phone": "+375 (17) 228-00-00",
+             "address": "г. Минск, ул. Фондовая, 2",
+             "contract": "Регистрация № 9002", "status": "Государственный орган", "since": None},
 }
 COUNTERPARTIES.update(demo_counterparties())
 COUNTERPARTY_FORMS = {
     "принткому": "принтком", "принткома": "принтком",
     "кварталу": "квартал", "квартала": "квартал",
     "модулю": "модуль", "модуля": "модуль",
-    "демокурьеру": "демокурьер", "демокурьера": "демокурьер",
-    "демопринту": "демопринт", "демопринта": "демопринт",
-    "демотаре": "демотара", "демотары": "демотара",
-    "демолинии": "демолиния", "демолинию": "демолиния",
-    "демоскладу": "демосклад", "демосклада": "демосклад",
-    "демобумаге": "демобумага", "демобумаги": "демобумага",
-    "демосезону": "демосезон", "демосезона": "демосезон",
-    "демотиражу": "демотираж", "демотиража": "демотираж",
-    "демолисту": "демолист", "демолиста": "демолист",
+    "имнс": "имнс", "фсзн": "фсзн",
+    "рандтрансу": "рандтранс", "рандтранса": "рандтранс",
+    "полиграфсервису": "полиграфсервис", "полиграфсервиса": "полиграфсервис",
+    "упакбелу": "упакбел", "упакбела": "упакбел",
+    "теленету": "теленет", "теленета": "теленет",
+    "логистикплюсу": "логистикплюс", "логистикплюса": "логистикплюс",
+    "бумторгу": "бумторг", "бумторга": "бумторг",
+    "белмаркету": "белмаркет", "белмаркета": "белмаркет",
+    "торгсезону": "торгсезон", "торгсезона": "торгсезон",
+    "промлисту": "промлист", "промлиста": "промлист",
 }
 
 _DEMO_PAYMENTS, _DEMO_OPERATIONS = generate_history(COUNTERPARTIES)
@@ -197,11 +364,19 @@ def get_bank_state() -> dict:
             "payments": [item.copy() for item in PAYMENTS],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
             "payroll": {
-                **{key: value for key, value in PAYROLL.items() if key != "employees"},
+                **{key: value for key, value in PAYROLL.items() if key not in ("employees", "certificates", "salary_project_info")},
                 "employees": [item.copy() for item in PAYROLL_EMPLOYEES],
                 "certificates": [item.copy() for item in PAYROLL["certificates"]],
+                "salary_project_info": PAYROLL["salary_project_info"].copy(),
             },
             "products": [item.copy() for item in PRODUCTS],
+            "payment_types": [item.copy() for item in PAYMENT_TYPES],
+            "credits": [item.copy() for item in CREDIT_LINES],
+            "credit_offers": [item.copy() for item in CREDIT_OFFERS],
+            "deposits": [item.copy() for item in DEPOSITS],
+            "deposit_offers": [item.copy() for item in DEPOSIT_OFFERS],
+            "cards": [item.copy() for item in CARDS],
+            "organization": ORGANIZATION.copy(),
         }
 
 

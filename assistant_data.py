@@ -230,7 +230,7 @@ def read_account_data(
     asks_accounts = bool(re.search(r"все счета|по всем счетам|общий остаток|какие.*счета|список счетов|сколько.*счетов|мой (?:аккаунт|профиль)", query))
     asks_requisites = "реквизит" in query
     asks_rates = bool(re.search(r"курс|котировк", query))
-    asks_payments = bool(re.search(r"на подписи|черновик|отмен[её]н|провед[её]н|статус.*(?:плат|поруч|документ)|плат[её]ж.*№", query))
+    asks_payments = bool(re.search(r"на подписи|черновик|отмен[её]н|провед[её]н|статус.*(?:плат|поруч|документ)|плат[её]ж.*№|поручен\w*.*№", query))
     asks_operations = bool(re.search(r"выписк|операци|транзакц|движение по сч[её]ту|последние списани|поступлен|зачислен", query))
     asks_directory = "контрагент" in query
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
@@ -277,7 +277,14 @@ def read_account_data(
         and (not reference or item["reference"].casefold() == reference.group())
     ]
     facts, steps = [], []
-    if overview or asks_accounts or (asks_requisites and not asks_directory) or (asks_balance and not asks_rates):
+    if asks_requisites and not asks_directory and not counterparty_in_message(query):
+        account = bank["account"]
+        facts.append(
+            f"Реквизиты основного счёта: {account['owner']}, {account['reference']}, "
+            f"валюта {account['currency']}."
+        )
+        steps.append("Реквизиты взяты из данных основного счёта демобанка.")
+    elif overview or asks_accounts or (asks_balance and not asks_rates):
         if overview:
             facts.append(f"Владелец: {bank['account']['owner']}.")
         facts.append(_accounts(accounts))

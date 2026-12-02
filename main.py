@@ -36,7 +36,9 @@ from bank_mock import (
 from llm import (
     GENERIC_RECIPIENT, HISTORY_PATTERN, PaymentInput, banking_turn, listed_payment_turn, payment_conversation,
 )
-from knowledge_base import snapshot as knowledge_snapshot
+from knowledge_base import (
+    answer as knowledge_answer, section_of as knowledge_section, snapshot as knowledge_snapshot,
+)
 from openrouter_intent import MODEL_STATUS, begin_model_request
 from reconcile import DOCUMENT, MONTH_WORD, STATUS_QUERY, reconcile_payment
 from sms import check_code, consume, request_code
@@ -204,6 +206,7 @@ def chat(request: ChatRequest) -> ChatResponse:
     with CHAT_LOCK:
         context = CHAT_CONTEXT.get(conversation, ChatContext())
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
+    history = None
     reconciliation = False
     if explanation:
         steps = list(context.steps)
@@ -279,6 +282,10 @@ def chat(request: ChatRequest) -> ChatResponse:
                 reconciliation_query = None
         elif summary:
             reply, steps = statement_summary(message.casefold())
+            if reply.startswith("За какой период собрать сводку?"):
+                totals = knowledge_answer(message.casefold())
+                if totals:
+                    reply, steps = totals
             pending = None
             statement = "сводка"
         elif context.operation and date_help:
@@ -363,19 +370,27 @@ def chat(request: ChatRequest) -> ChatResponse:
                     CHAT_CONTEXT.popitem(last=False)
 
     sources = []
-    evidence = " ".join(steps).casefold()
-    for route, keywords in (
-        ("overview", ("остаток", "доступные счета")),
-        ("operations", ("выписк", "операци", "списани")),
-        ("payments", ("поручени", "черновик", "подтвержд", "api/payments")),
-        ("payroll", ("зарплат", "реестр", "сотрудник", "справк", "справок")),
-        ("products", ("продукт", "кредит", "депозит", "карт")),
-        ("services", ("контрагент", "справочник", "курс")),
-        ("settings", ("настройк", "сбой", "скрыва")),
-        ("other", ("профил", "реквизит организации")),
-    ):
-        if any(keyword in evidence for keyword in keywords):
-            sources.append(route)
+    kb_section = knowledge_section(steps[0]) if steps else None
+    if kb_section:
+        sources.append(kb_section)
+    elif pending is not None:
+        sources.append("payments")
+    elif history and steps:
+        sources.append("operations")
+    else:
+        evidence = " ".join(steps).casefold()
+        for route, keywords in (
+            ("overview", ("остатк", "доступные счета")),
+            ("operations", ("выписк", "операци", "списани")),
+            ("payments", ("поручени", "черновик", "подтвержд", "api/payments")),
+            ("payroll", ("зарплат", "реестр", "сотрудник", "справк", "справок")),
+            ("products", ("продукт", "кредит", "депозит", "карт")),
+            ("services", ("контрагент", "справочник", "курс")),
+            ("settings", ("настройк", "сбой", "скрыва")),
+            ("other", ("профил", "реквизит организации")),
+        ):
+            if any(keyword in evidence for keyword in keywords):
+                sources.append(route)
     return ChatResponse(
         reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(),
         sources=sources, openrouter_status=MODEL_STATUS.get(),
