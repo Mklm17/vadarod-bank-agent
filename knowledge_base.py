@@ -637,16 +637,37 @@ def _answer_cards(bank: dict, query: str) -> tuple[str, list[str]]:
     )
 
 
+def _deposit_amount(query: str) -> int | None:
+    match = re.search(
+        r"(?<![\w.-])(\d[\d\s]*(?:[.,]\d+)?)\s*(?:byn|белорусск\w*\s+руб\w*)\b",
+        query,
+    )
+    if not match:
+        return None
+    text = re.sub(r"\s+", "", match.group(1)).replace(",", ".")
+    try:
+        return round(float(text) * 100)
+    except ValueError:
+        return None
+
+
 def _answer_credit(bank: dict, query: str) -> tuple[str, list[str]]:
     lines = "\n".join(
         f"• {item['id']} · {item['product']} · остаток {format_amount(item['outstanding_minor'])} "
-        f"из {format_amount(item['amount_minor'])} · {item['rate']} · до {item['maturity']} · {item['status']}"
+        f"из {format_amount(item['amount_minor'])} · {item['rate']} · до {item['maturity']} "
+        f"· ближайший платеж {format_amount(item['next_payment_minor']) if item['next_payment_minor'] else '0,00 BYN'} "
+        f"{item['next_payment'] or '—'} · назначение: {item['purpose']} · {item['status']}"
         for item in bank["credits"]
     )
     offers = "\n".join(
-        f"• {item['title']} — {item['limit']}, {item['rate']}, {item['term']}"
+        f"• {item['title']} — лимит {item['limit']}, ставка {item['rate']}, срок {item['term']}, "
+        f"обеспечение: {item['security']}. {item['note']}"
         for item in bank["credit_offers"]
     )
+    active = [item for item in bank["credits"] if item["status"] == "Действующий"]
+    total_outstanding = sum(item["outstanding_minor"] for item in active)
+    next_payments = sum(item["next_payment_minor"] for item in active)
+    balance_minor = bank["account"]["balance_minor"]
     return (
         f"Кредиты:\n{lines}\n\nДоступные программы:\n{offers}",
         ["Прочитаны кредитные линии и каталог программ (GET /api/bank, раздел credits)."],
@@ -656,12 +677,42 @@ def _answer_credit(bank: dict, query: str) -> tuple[str, list[str]]:
 def _answer_deposit(bank: dict, query: str) -> tuple[str, list[str]]:
     lines = "\n".join(
         f"• {item['id']} · {item['product']} · {format_amount(item['amount_minor'])} · "
-        f"{item['rate']} · до {item['maturity']} · {item['status']}"
+        f"{item['rate']} · до {item['maturity']} · {item['status']} "
+        f"· начислено {format_amount(item['interest_minor'])} · продление: {item['auto_renewal']} "
+        f"· реквизит {item['reference']}"
         for item in bank["deposits"]
     )
     offers = "\n".join(
         f"• {item['title']} — {item['min_amount']}, {item['rate']}, {item['term']}"
         for item in bank["deposit_offers"]
+    )
+    active = [item for item in bank["deposits"] if item["status"] == "Действующий"]
+    active_amount = sum(item["amount_minor"] for item in active)
+    balance_minor = bank["account"]["balance_minor"]
+    requested_amount = _deposit_amount(query)
+    projections = []
+    if requested_amount:
+        for offer in bank["deposit_offers"]:
+            rate = re.search(r"([0-9]+(?:[.,][0-9]+)?)", offer["rate"])
+            term = re.search(r"([0-9]+)\s+месяц", offer["term"])
+            if not rate or not term:
+                continue
+            rate_percent = float(rate.group(1).replace(",", "."))
+            months = int(term.group(1))
+            income_minor = round(requested_amount * rate_percent * months / 12 / 100)
+            projections.append(
+                f"{offer['title']}: доход примерно {format_amount(income_minor)}, "
+                f"итог примерно {format_amount(requested_amount + income_minor)}"
+            )
+    amount_note = (
+        "\nРасчёт для запрошенной суммы:\n• " + "\n• ".join(projections)
+        if projections else ""
+    )
+    recommendation = (
+        f"На действующих депозитах размещено {format_amount(active_amount)}; "
+        f"свободный остаток расчётного счёта составляет {format_amount(balance_minor)}."
+        if active_amount else
+        f"Свободный остаток расчётного счёта составляет {format_amount(balance_minor)}."
     )
     return (
         f"Депозиты:\n{lines}\n\nДоступные программы:\n{offers}",
@@ -810,10 +861,11 @@ REACTIONS = (
         r"корпоративн\w* карт", r"какие карты", r"карта ••",
     ), _answer_cards),
     Reaction("products", "credit", (
-        r"кредит",
+        r"кредит", r"задолженност", r"долг по финансирован", r"погаси(?:ть)? кредит",
     ), _answer_credit),
     Reaction("products", "deposit", (
-        r"депозит", r"вклад",
+        r"депозит", r"вклад", r"вложить", r"вложени", r"разместить средства",
+        r"куда положить", r"свободн\w* средств",
     ), _answer_deposit),
     Reaction("overview", "rates", (
         r"курс\w* валют", r"котировк\w* валют",

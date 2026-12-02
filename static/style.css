@@ -364,3 +364,86 @@ dialog::backdrop { background: rgba(31,48,56,.52); }
   .account-card { animation: reveal .55s ease-out both; }
   @keyframes reveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 }
+
+.navigation a .icon {
+  padding: 3px;
+  border: 1px solid #d7e5df;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #ffffff, #edf4f1);
+  box-shadow: 2px 3px 7px #9aaba33b, inset 1px 1px 1px #fff;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.navigation a:hover .icon,
+.navigation a[aria-current] .icon {
+  transform: translateY(-1px);
+  box-shadow: 3px 5px 9px #86a09555, inset 1px 1px 1px #fff;
+}
+
+.account-card {
+  border: 1px solid #91bdb3;
+  border-radius: 20px;
+  background: linear-gradient(135deg, #123f38 0%, #0d6862 58%, #25a69a 100%);
+  box-shadow: 0 16px 30px #1d5b4b2b, 0 4px 8px #173e341f, inset 0 1px 1px #ffffff38;
+  transform: perspective(900px) rotateY(-1deg) rotateX(.4deg);
+  transition: transform .25s ease, box-shadow .25s ease;
+}
+.account-card:hover {
+  transform: perspective(900px) rotateY(0) rotateX(0) translateY(-2px);
+  box-shadow: 0 20px 36px #1d5b4b38, 0 6px 12px #173e3426, inset 0 1px 1px #ffffff38;
+}
+.account-card::after {
+  position: absolute;
+  z-index: -1;
+  width: 260px;
+  height: 90px;
+  right: -35px;
+  bottom: -28px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #a6eee36b, transparent 68%);
+  content: "";
+  transform: rotate(-12deg);
+}
+.account-card-chip {
+  position: absolute;
+  right: 28px;
+  bottom: 28px;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  width: 58px;
+  height: 42px;
+  border: 1px solid #e8d68b;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #fff0a2, #c6a84c);
+  box-shadow: 4px 6px 12px #092e2870, inset 1px 1px 2px #fff9c9;
+  opacity: .92;
+  transform: rotate(-8deg) perspective(220px) rotateX(7deg);
+}
+.account-card-chip span { border-right: 1px solid #b79a3e70; }
+.account-card-chip span:last-child { border-right: 0; }
+
+.finance-row {
+  grid-template-columns: 48px minmax(0, 1fr) max-content max-content;
+  min-height: 74px;
+  background: linear-gradient(145deg, #ffffff, #f7fbf9);
+  box-shadow: inset 0 1px 0 #fff, 0 5px 14px #34574612;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.finance-row:hover {
+  position: relative;
+  z-index: 1;
+  transform: perspective(700px) translateY(-2px) rotateX(.6deg);
+  box-shadow: 0 10px 22px #34574620;
+}
+.product-3d-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid #b9d7cb;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #f9fffc, #dcefe7);
+  color: var(--brand-dark);
+  box-shadow: 4px 5px 10px #75988638, inset 1px 1px 2px #fff;
+  transform: rotateY(-8deg) rotateX(4deg);
+}
+.product-3d-icon .icon { width: 24px; height: 24px; stroke-width: 1.45; }
