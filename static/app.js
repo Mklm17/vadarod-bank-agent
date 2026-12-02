@@ -221,7 +221,10 @@ function showDetails(title, fields) {
   detailsTitle.textContent = title;
   detailsList.replaceChildren();
   for (const [label, value] of fields) {
-    detailsList.append(element("dt", "", label), element("dd", "", value));
+    const definition = element("dd");
+    if (value instanceof Node) definition.append(value);
+    else definition.textContent = value;
+    detailsList.append(element("dt", "", label), definition);
   }
   detailsStatus.textContent = "";
   paymentAction.hidden = true;
@@ -373,16 +376,17 @@ function showPayment(payment, notice = "", revision = bankState.revision) {
     return;
   }
   const { account } = bankState;
+  const paymentStatus = element("span", "payment-status " + payment.status, statusNames[payment.status]);
   showDetails("Платёжное поручение № " + payment.id, [
-    ["Статус", statusNames[payment.status]],
+    ["Статус", paymentStatus],
     ["Счёт списания", account.reference],
+    ["Сумма", formatAmount(payment.amount_minor) + " " + account.currency],
+    ["Назначение", payment.purpose],
     ["Получатель", payment.name],
     ["Счёт получателя", payment.reference],
     ["УНП", payment.unp],
     ["БИК", payment.bic],
-    ["Сумма", formatAmount(payment.amount_minor) + " " + account.currency],
     ...(payment.minimum_remaining ? [["Минимальный остаток", formatAmount(payment.minimum_remaining) + " BYN"]] : []),
-    ["Назначение", payment.purpose],
   ]);
   const awaiting = payment.status === "awaiting";
   if (payment.similar_payment_date) {
@@ -1428,7 +1432,7 @@ let quickDemoQueue = [];
 let disableFailureAfterChat = false;
 const auditLog = document.querySelector("#audit-log");
 const auditStatus = document.querySelector("#audit-status");
-const conversationId = crypto.randomUUID();
+let conversationId = crypto.randomUUID();
 let activeRecording = null;
 let voiceBusy = false;
 let documentBusy = false;
@@ -1444,30 +1448,149 @@ documentReview.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
 });
 
+const assistantContextNames = {
+  overview: "Деньги и события",
+  payments: "Расчёты",
+  operations: "Выписка",
+  payroll: "Зарплата",
+  products: "Продукты и услуги",
+  services: "Сервисы",
+  other: "Прочее",
+  settings: "Настройки",
+  assistant: "ИИ-помощник",
+};
+const assistantContextPrompts = {
+  overview: ["Какой у меня баланс?", "Хватит ли денег до конца месяца?"],
+  payments: ["Повтори последний платёж", "Подготовь оплату счёта"],
+  operations: ["Проанализируй расходы", "Сравни два месяца"],
+  payroll: ["Проверь зарплатный реестр", "Подготовь выплаты"],
+  products: ["Когда следующий платёж по кредиту?", "Покажи мои депозиты"],
+  services: ["Проверь контрагента", "Купи 500 EUR"],
+  other: ["Покажи реквизиты организации", "Открой платёжные документы"],
+  settings: ["Включи демонстрацию сбоя", "Скрыть остатки на главной"],
+  assistant: ["Какой остаток на счёте?", "Проанализируй расходы", "Подготовь платеж", "Проверь реестр"],
+};
+
+function fillContextPrompts(containerId, prompts, className) {
+  const container = document.querySelector(containerId);
+  if (!container) return;
+  container.replaceChildren(...prompts.map((text) => {
+    const button = element("button", className, text);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      if (containerId === "#context-prompts") {
+        location.hash = "assistant";
+        requestAnimationFrame(() => {
+          input.value = text;
+          form.requestSubmit();
+        });
+      } else {
+        document.querySelector("#copilot-message").value = text;
+        document.querySelector("#copilot-form").requestSubmit();
+      }
+    });
+    return button;
+  }));
+}
+
+function updateAssistantContext(viewId) {
+  const name = assistantContextNames[viewId] ?? "Деньги и события";
+  const prompts = assistantContextPrompts[viewId] ?? assistantContextPrompts.overview;
+  document.querySelector("#assistant-context-name").textContent = name;
+  document.querySelector("#copilot-context").textContent = name;
+  fillContextPrompts("#context-prompts", prompts, "context-prompt");
+  fillContextPrompts("#copilot-prompts", prompts.slice(0, 3), "copilot-prompt");
+}
+
+updateAssistantContext(location.hash.slice(1) || "overview");
+window.addEventListener("hashchange", () => {
+  updateAssistantContext(location.hash.slice(1) || "overview");
+});
+
+const copilotPanel = document.querySelector("#copilot-panel");
+const copilotClose = document.querySelector("#copilot-close");
+const copilotFullscreen = document.querySelector("#copilot-fullscreen");
+const copilotForm = document.querySelector("#copilot-form");
+const copilotInput = document.querySelector("#copilot-message");
+const copilotMessages = document.querySelector("#copilot-messages");
+
+function setCopilot(open) {
+  copilotPanel.hidden = !open;
+  assistantLauncher.setAttribute("aria-expanded", String(open));
+  if (open) copilotInput.focus();
+}
+
+assistantLauncher.setAttribute("aria-expanded", "false");
+assistantLauncher.addEventListener("click", () => setCopilot(copilotPanel.hidden));
+copilotClose.addEventListener("click", () => setCopilot(false));
+copilotFullscreen.addEventListener("click", () => {
+  setCopilot(false);
+  location.hash = "assistant";
+});
+
+function appendCopilotMessage(text, fromUser = false) {
+  const item = element("li", "copilot-message" + (fromUser ? " user" : ""), text);
+  copilotMessages.append(item);
+  copilotMessages.scrollTop = copilotMessages.scrollHeight;
+  return item;
+}
+
+copilotForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const message = copilotInput.value.trim();
+  if (!message) return;
+  appendCopilotMessage(message, true);
+  copilotInput.value = "";
+  const submitButton = copilotForm.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  try {
+    const response = await apiFetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, conversation_id: conversationId }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Не удалось получить ответ.");
+    renderBank(result.bank_state);
+    appendCopilotMessage(result.reply);
+    if (result.pending_payment) appendCopilotMessage("Поручение подготовлено. Откройте полноэкранный режим для подтверждения.");
+    if (result.pending_action) appendCopilotMessage("Действие подготовлено. Откройте полноэкранный режим для подтверждения.");
+  } catch (error) {
+    appendCopilotMessage(error.message || "Не удалось получить ответ.");
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+
 async function loadAudit() {
   try {
     const response = await apiFetch("/api/audit?limit=20", { signal: AbortSignal.timeout(3000) });
     if (!response.ok) throw new Error("Audit request failed");
     const { entries } = await response.json();
-    auditLog.replaceChildren(...entries.map((entry) => {
+    const visibleEntries = entries.slice(0, 5);
+    auditLog.replaceChildren(...visibleEntries.map((entry) => {
       const item = element("li", "audit-entry");
       const time = new Date(entry.timestamp).toLocaleTimeString("ru-BY", {
         hour: "2-digit", minute: "2-digit", second: "2-digit",
       });
+      const eventLabel = entry.type === "agent.response" ? "Ответ агента"
+        : entry.type === "payment.confirm" ? "Платёж подтверждён"
+        : entry.type === "action.prepared" ? "Действие подготовлено"
+        : "Проверка демобанка";
       item.append(
-        element("strong", "", time + " · " + (entry.type ?? entry.event)),
-        element("span", "", "Статус: " + entry.status),
+        element("strong", "", time + " · " + eventLabel),
+        element("span", "", entry.status === "completed" ? "Выполнено" : "В процессе"),
       );
       const details = [];
-      if (entry.parameters?.tool) details.push("Инструмент: " + entry.parameters.tool);
       if (entry.parameters?.payment_id) details.push("Поручение № " + entry.parameters.payment_id);
-      if (entry.parameters?.http_status) details.push("HTTP " + entry.parameters.http_status);
       if (details.length) item.append(element("small", "", details.join(" · ")));
       return item;
     }));
-    auditStatus.textContent = entries.length ? "Последние события этой демосессии." : "Событий пока нет.";
+    auditStatus.textContent = entries.length ? "Проверенные события этой демосессии." : "Событий пока нет.";
   } catch {
-    auditStatus.textContent = "Не удалось загрузить аудит-лог.";
+    auditStatus.textContent = "Журнал действий обновится после запроса.";
+    auditLog.replaceChildren();
   }
 }
 
@@ -1688,6 +1811,47 @@ function renderTrace(trace) {
   return details;
 }
 
+const CHAT_HISTORY_KEY = "vadarod-chat-history";
+let chatHistory = [];
+try {
+  chatHistory = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) ?? "[]");
+  if (!Array.isArray(chatHistory)) chatHistory = [];
+} catch {
+  chatHistory = [];
+}
+
+function persistChatHistory(author, text, fromUser) {
+  chatHistory.push({ author, text, fromUser, timestamp: Date.now() });
+  chatHistory = chatHistory.slice(-40);
+  try {
+    localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(chatHistory));
+  } catch {
+    // The current session remains usable when local storage is unavailable.
+  }
+  renderChatHistory();
+}
+
+function renderChatHistory() {
+  const container = document.querySelector("#chat-history-list");
+  if (!container) return;
+  const recent = chatHistory.filter((entry) => entry.author === "Вы").slice(-8).reverse();
+  container.replaceChildren(...recent.map((entry) => {
+    const button = element("button", "history-item");
+    button.type = "button";
+    button.append(
+      element("strong", "", entry.text.slice(0, 80)),
+      element("span", "", new Date(entry.timestamp).toLocaleString("ru-BY")),
+    );
+    button.addEventListener("click", () => {
+      input.value = entry.text;
+      document.querySelector(".chat-history").open = false;
+      input.focus();
+    });
+    return button;
+  }));
+  if (!recent.length) container.append(element("p", "empty-state", "История появится после первого запроса."));
+}
+
 function addMessage(author, text, fromUser = false, steps = [], trace = null) {
   const item = element("li", fromUser ? "message message-user" : "message");
   item.append(element("strong", "", author), element("p", "", text));
@@ -1702,6 +1866,8 @@ function addMessage(author, text, fromUser = false, steps = [], trace = null) {
   }
   messages.append(item);
   messages.scrollTop = messages.scrollHeight;
+  document.querySelector(".chat")?.classList.add("is-active");
+  persistChatHistory(author, text, fromUser);
   return item;
 }
 
@@ -1720,12 +1886,16 @@ async function postBankAction(path, body) {
 }
 
 function appendAction(container, action) {
-  const card = element("div", "draft-preview");
+  const card = element("div", "draft-preview action-workspace-card");
   card.dataset.bankActionId = action.id;
   const list = element("ul", "");
   const payroll = action.type === "payroll";
   const currency = " " + (action.currency ?? "BYN");
-  card.append(element("strong", "", payroll ? action.registry + " · " + action.period : action.title));
+  const actionStatus = element("span", "action-status prepared", "Подготовлено");
+  card.append(
+    element("strong", "", payroll ? action.registry + " · " + action.period : action.title),
+    actionStatus,
+  );
   if (payroll) {
     card.append(element("p", "", "Счёт списания " + action.account));
     for (const row of action.lines) {
@@ -1789,6 +1959,8 @@ function appendAction(container, action) {
     code.focus();
   }));
   const closeAction = () => {
+    actionStatus.className = "action-status cancelled";
+    actionStatus.textContent = "Отменено";
     notice.textContent = "Действие отменено. Состояние банка не изменилось.";
     form.hidden = controls.hidden = true;
     notice.tabIndex = -1;
@@ -1818,6 +1990,8 @@ function appendAction(container, action) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     run("confirm", (result) => {
+      actionStatus.className = "action-status completed";
+      actionStatus.textContent = "Исполнено";
       notice.textContent = payroll ? "Демовыплата проведена. Сотрудников: " + result.employee_count
         + ". Сумма " + formatAmount(result.amount_minor) + currency + "." : "Готово. " + result.title + " выполнено в демобанке.";
       form.hidden = controls.hidden = true;
@@ -1864,6 +2038,10 @@ for (const form of document.querySelectorAll("[data-action-form]")) {
 function appendDraft(message, payment) {
   const revision = bankState.revision;
   const card = element("div", "draft-preview");
+  card.classList.add("action-workspace-card");
+  const statusText = element("span", "action-status " + (payment.status === "cancelled" ? "cancelled" : payment.status === "completed" ? "completed" : "prepared"),
+    payment.status === "completed" ? "Исполнено" : payment.status === "cancelled" ? "Отменено" : "Ожидает подтверждения");
+  card.append(statusText);
   const open = element("button", "button secondary", "Открыть поручение № " + payment.id);
   const approve = element("button", "button primary", "Подписать и отправить");
   const cancel = element("button", "button secondary", "Отменить");
@@ -1891,6 +2069,8 @@ function appendDraft(message, payment) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Не удалось отменить поручение.");
       await loadBank();
+      statusText.className = "action-status cancelled";
+      statusText.textContent = "Отменено";
       notice.textContent = "Поручение отклонено. Списание не выполнялось.";
       approve.hidden = true;
       cancel.hidden = true;
@@ -1938,6 +2118,113 @@ function appendSources(message, sources) {
   messages.scrollTop = messages.scrollHeight;
 }
 
+function formatSignedMinor(amountMinor, currency = "BYN") {
+  const sign = amountMinor < 0 ? "−" : "+";
+  return sign + formatAmount(amountMinor) + " " + currency;
+}
+
+function appendMetricCard(container, title, items) {
+  const card = element("section", "generative-card");
+  card.append(element("h3", "", title));
+  for (const [label, value, emphasis] of items) {
+    const row = element("div", "generative-row");
+    row.append(element("span", "", label), element(emphasis ? "strong" : "span", emphasis ? "generative-value emphasis" : "generative-value", value));
+    card.append(row);
+  }
+  container.append(card);
+  return card;
+}
+
+function appendGenerativeUI(message, result, userMessage) {
+  if (!result?.bank_state) return;
+  const state = result.bank_state;
+  const query = userMessage.toLocaleLowerCase("ru");
+  const account = state.account;
+
+  if (/остат|баланс|сколько денег|хватит ли/.test(query)) {
+    appendMetricCard(message, "Доступный остаток", [
+      ["Расчётный счёт", account.reference],
+      ["Валюта", account.currency],
+      ["Доступно", formatAmount(account.balance_minor) + " " + account.currency, true],
+      ["Минимальный остаток", formatAmount(state.minimum_balance_minor ?? 0) + " " + account.currency],
+    ]);
+  }
+
+  if (/расход|траты|потрат/.test(query)) {
+    const categories = new Map();
+    for (const operation of state.operations ?? []) {
+      if (operation.amount_minor >= 0) continue;
+      const category = operation.category || "Прочие списания";
+      categories.set(category, (categories.get(category) ?? 0) + Math.abs(operation.amount_minor));
+    }
+    const rows = [...categories.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    if (rows.length) {
+      const total = rows.reduce((sum, [, value]) => sum + value, 0);
+      const card = element("section", "generative-card");
+      card.append(element("h3", "", "Расходы по категориям"));
+      for (const [category, value] of rows) {
+        const share = total ? Math.round(value / total * 100) : 0;
+        const row = element("div", "expense-row");
+        row.append(
+          element("div", "expense-label", category),
+          element("strong", "expense-value", formatAmount(value) + " BYN"),
+        );
+        const track = element("div", "expense-track");
+        const fill = element("span", "");
+        fill.style.width = share + "%";
+        track.append(fill);
+        row.append(track, element("span", "expense-share", share + "%"));
+        card.append(row);
+      }
+      message.append(card);
+    }
+  }
+
+  if (/выписк|операци|последн/.test(query) && (state.operations ?? []).length) {
+    const card = element("section", "generative-card generative-table");
+    card.append(element("h3", "", "Последние операции"));
+    const table = element("div", "generative-table-grid");
+    for (const operation of state.operations.slice(0, 5)) {
+      table.append(
+        element("strong", "", operation.name),
+        element("span", "", operation.purpose),
+        element("strong", "generative-value", formatSignedMinor(operation.amount_minor)),
+      );
+    }
+    card.append(table);
+    message.append(card);
+  }
+
+  if (/зарплат|реестр|сотрудник/.test(query) && state.payroll) {
+    const employees = state.payroll.employees ?? [];
+    const included = employees.filter((employee) => employee.included);
+    const total = included.reduce((sum, employee) => sum + employee.amount_minor, 0);
+    appendMetricCard(message, "Зарплатный реестр", [
+      ["Период", state.payroll.period ?? "Текущий реестр"],
+      ["Сотрудников", String(included.length)],
+      ["К выплате", formatAmount(total) + " BYN", true],
+      ["Статус", state.payroll.status === "awaiting" ? "На подписи" : state.payroll.status === "completed" ? "Выплачено" : "Черновик"],
+    ]);
+  }
+
+  if (/кредит/.test(query) && (state.credits ?? []).length) {
+    const credit = state.credits.find((item) => item.status === "Действующий") ?? state.credits[0];
+    appendMetricCard(message, "Кредит", [
+      ["Продукт", credit.product],
+      ["Остаток", formatAmount(credit.outstanding_minor) + " BYN", true],
+      ["Ставка", credit.rate],
+      ["Срок до", credit.maturity ? formatDate(credit.maturity) : "Не указан"],
+    ]);
+  }
+
+  if (/депозит|вклад/.test(query) && (state.deposits ?? []).length) {
+    appendMetricCard(message, "Депозиты", state.deposits.slice(0, 3).map((deposit) => [
+      deposit.product,
+      formatAmount(deposit.amount_minor) + " BYN · " + deposit.rate,
+    ]));
+  }
+}
+
 for (const prompt of prompts) {
   prompt.addEventListener("click", () => {
     input.value = prompt.textContent.trim();
@@ -1980,6 +2267,25 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
+for (const starter of document.querySelectorAll(".starter-card")) {
+  starter.addEventListener("click", () => {
+    input.value = starter.dataset.prompt;
+    form.requestSubmit();
+  });
+}
+
+document.querySelector("#new-chat").addEventListener("click", () => {
+  conversationId = crypto.randomUUID();
+  messages.replaceChildren();
+  document.querySelector(".chat")?.classList.remove("is-active");
+  document.querySelector("#workspace-start")?.removeAttribute("hidden");
+  status.textContent = "";
+  input.value = "";
+  input.focus();
+});
+
+renderChatHistory();
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submit.disabled) return;
@@ -1999,6 +2305,13 @@ form.addEventListener("submit", async (event) => {
   }
 
   const pendingMessage = addMessage("Вы", message, true);
+  const processingMessage = element("li", "message processing-message");
+  processingMessage.append(
+    element("strong", "", "Помощник"),
+    element("p", "", "Проверяю данные банка…"),
+  );
+  messages.append(processingMessage);
+  messages.scrollTop = messages.scrollHeight;
   input.value = "";
   input.readOnly = true;
   submit.disabled = true;
@@ -2019,12 +2332,21 @@ form.addEventListener("submit", async (event) => {
       throw error;
     }
     const result = await response.json();
+    processingMessage.remove();
     try {
       renderBank(result.bank_state);
     } catch {
       bankError.hidden = false;
     }
     const reply = addMessage("Помощник", result.reply, false, result.steps, result.trace);
+    const traceStatus = document.querySelector("#assistant-trace-status");
+    if (traceStatus) {
+      const checkCount = (result.trace?.checks ?? []).length;
+      traceStatus.textContent = checkCount
+        ? "Получены данные и выполнены " + checkCount + " проверок."
+        : "Ответ сформирован по проверенным банковским данным.";
+    }
+    appendGenerativeUI(reply, result, message);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
     if (result.pending_action) appendAction(reply, result.pending_action);
     if (result.cancelled_action_id) {
@@ -2046,6 +2368,7 @@ form.addEventListener("submit", async (event) => {
     }
     status.textContent = "";
   } catch (error) {
+    processingMessage.remove();
     pendingMessage.remove();
     input.value = message;
     quickDemoQueue = [];
