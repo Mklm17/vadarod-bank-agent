@@ -348,6 +348,7 @@ exportStatement.addEventListener("click", () => {
 });
 
 function renderPayment(payment) {
+  const revision = bankState.revision;
   const row = element("div", "payment-row");
   const marker = element("span", "row-icon");
   marker.append(icon("document"));
@@ -359,12 +360,18 @@ function renderPayment(payment) {
   const open = element("button", "button secondary", "Детали");
   open.type = "button";
   open.setAttribute("aria-label", "Детали поручения № " + payment.id);
-  open.addEventListener("click", () => showPayment(payment));
+  open.addEventListener("click", () => showPayment(payment, "", revision));
   row.append(marker, description, element("strong", "row-amount", amount), open);
   return row;
 }
 
-function showPayment(payment, notice = "") {
+function showPayment(payment, notice = "", revision = bankState.revision) {
+  if (revision !== bankState.revision) {
+    showDetails("Поручение из предыдущей сессии", [
+      ["Что сделать", "Откройте актуальное поручение в разделе «Расчёты»."],
+    ]);
+    return;
+  }
   const { account } = bankState;
   showDetails("Платёжное поручение № " + payment.id, [
     ["Статус", statusNames[payment.status]],
@@ -374,6 +381,7 @@ function showPayment(payment, notice = "") {
     ["УНП", payment.unp],
     ["БИК", payment.bic],
     ["Сумма", formatAmount(payment.amount_minor) + " " + account.currency],
+    ...(payment.minimum_remaining ? [["Минимальный остаток", formatAmount(payment.minimum_remaining) + " BYN"]] : []),
     ["Назначение", payment.purpose],
   ]);
   const awaiting = payment.status === "awaiting";
@@ -388,15 +396,15 @@ function showPayment(payment, notice = "") {
   smsPanel.hidden = true;
   paymentAction.disabled = false;
   paymentAction.hidden = payment.status === "cancelled";
-  if (awaiting) startSms(payment.id);
+  if (awaiting) startSms(payment.id, revision);
   paymentAction.textContent = draft ? "На подпись" : awaiting ? "Подтвердить" : "Повторить платёж";
   paymentAction.onclick = () => {
-    if (draft) return updatePayment(payment.id, "submit");
+    if (draft) return updatePayment(payment.id, "submit", revision);
     if (awaiting) return sendSms();
-    return updatePayment(payment.id, "repeat");
+    return updatePayment(payment.id, "repeat", revision);
   };
   cancelPayment.hidden = !awaiting && !draft;
-  cancelPayment.onclick = () => updatePayment(payment.id, "cancel");
+  cancelPayment.onclick = () => updatePayment(payment.id, "cancel", revision);
   paymentAction.classList.toggle("primary", !completed);
   paymentAction.classList.toggle("secondary", completed);
   closeDetails.classList.toggle("primary", completed);
@@ -426,11 +434,12 @@ function resetSms() {
   smsConfirm.disabled = true;
 }
 
-function startSms(paymentId) {
+function startSms(paymentId, revision) {
   smsState.paymentId = paymentId;
+  smsState.revision = revision;
   smsTimer = setInterval(tickSms, 1000);
   const message = smsInbox[paymentId];
-  if (!message || Date.now() >= message.expiresAt) return;
+  if (!message || message.revision !== revision || Date.now() >= message.expiresAt) return;
   smsState.expiresAt = message.expiresAt;
   smsState.resendAt = message.resendAt;
   paymentAction.hidden = true;
@@ -464,17 +473,37 @@ function tickSms() {
   smsConfirm.disabled = !/^\d{4}$/.test(smsInput.value.trim());
 }
 
+function paymentFetch(id, action, revision, options = {}) {
+  const headers = new Headers(options.headers ?? {});
+  if (revision) headers.set("X-Demo-Bank-Revision", revision);
+  return apiFetch("/api/payments/" + encodeURIComponent(id) + "/" + action, {
+    ...options, headers, method: "POST", signal: AbortSignal.timeout(10000),
+  });
+}
+
+async function handleStalePayment(response) {
+  if (response.status !== 404 && response.status !== 412) return false;
+  resetSms();
+  smsPanel.hidden = true;
+  paymentAction.hidden = true;
+  cancelPayment.hidden = true;
+  detailsStatus.textContent = "Поручение больше недоступно. Откройте актуальное поручение в разделе «Расчёты».";
+  await loadBank();
+  return true;
+}
+
 async function sendSms() {
   if (!smsState.paymentId) return;
+  const requestState = smsState;
   smsSend.disabled = true;
   paymentAction.disabled = true;
   smsStatus.textContent = "Отправляем код...";
   try {
-    const response = await apiFetch("/api/payments/" + encodeURIComponent(smsState.paymentId) + "/sms", {
-      method: "POST",
-      signal: AbortSignal.timeout(10000),
-    });
+    const response = await paymentFetch(smsState.paymentId, "sms", smsState.revision);
+    if (smsState !== requestState) return;
+    if (await handleStalePayment(response)) return;
     const result = await response.json();
+    if (smsState !== requestState) return;
     if (!response.ok) {
       smsPanel.hidden = false;
       smsStatus.textContent = typeof result.detail === "string" ? result.detail : "Не удалось отправить код.";
@@ -495,6 +524,7 @@ async function sendSms() {
     tickSms();
     const delay = 3000 + Math.random() * 4000;
     smsInbox[smsState.paymentId] = {
+      revision: smsState.revision,
       code: result.code,
       arrivesAt: now + delay,
       expiresAt: smsState.expiresAt,
@@ -503,6 +533,7 @@ async function sendSms() {
     if (smsState.popupTimer) clearTimeout(smsState.popupTimer);
     smsState.popupTimer = setTimeout(() => showSmsNotification(result.code), delay);
   } catch {
+    if (smsState !== requestState) return;
     smsPanel.hidden = false;
     smsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
     paymentAction.disabled = false;
@@ -517,15 +548,17 @@ async function confirmWithCode() {
     return;
   }
   smsConfirm.disabled = true;
+  const requestState = smsState;
   smsStatus.textContent = "Проверяем код...";
   try {
-    const response = await apiFetch("/api/payments/" + encodeURIComponent(smsState.paymentId) + "/confirm", {
-      method: "POST",
+    const response = await paymentFetch(smsState.paymentId, "confirm", smsState.revision, {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code }),
-      signal: AbortSignal.timeout(10000),
     });
+    if (smsState !== requestState) return;
+    if (await handleStalePayment(response)) return;
     const result = await response.json();
+    if (smsState !== requestState) return;
     if (!response.ok) {
       smsStatus.textContent = typeof result.detail === "string" ? result.detail : "Не удалось подтвердить платёж.";
       smsConfirm.disabled = false;
@@ -533,8 +566,9 @@ async function confirmWithCode() {
     }
     delete smsInbox[smsState.paymentId];
     await loadBank();
-    showPayment(result, "Демоплатёж проведён по коду из СМС.");
+    if (smsState === requestState) showPayment(result, "Демоплатёж проведён по коду из СМС.", requestState.revision);
   } catch {
+    if (smsState !== requestState) return;
     smsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
     smsConfirm.disabled = false;
   }
@@ -577,17 +611,15 @@ dialog.addEventListener("cancel", (event) => {
   if (closeDetails.disabled) event.preventDefault();
 });
 
-async function updatePayment(id, action) {
+async function updatePayment(id, action, revision) {
   paymentAction.disabled = true;
   cancelPayment.disabled = true;
   closeDetails.disabled = true;
   detailsStatus.textContent = "Обновляем поручение…";
 
   try {
-    const response = await apiFetch("/api/payments/" + encodeURIComponent(id) + "/" + action, {
-      method: "POST",
-      signal: AbortSignal.timeout(10000),
-    });
+    const response = await paymentFetch(id, action, revision);
+    if (await handleStalePayment(response)) return;
     const payment = await response.json();
     if (!response.ok) {
       detailsStatus.textContent = payment.detail || "Не удалось обновить поручение.";
@@ -630,6 +662,8 @@ async function loadBank() {
 function renderBank(state) {
   bankState = state;
   const { account, operations, payments } = state;
+  document.querySelector("#minimum-balance-status").textContent = "Минимальный остаток на расчётном счёте: "
+    + formatAmount(state.minimum_balance_minor ?? 0) + " BYN";
   document.querySelector("[data-owner]").textContent = account.owner;
   renderMainBalance();
   document.querySelector("[data-balance] small").textContent = account.currency;
@@ -747,17 +781,16 @@ function actionGroup(...buttons) {
 
 function renderPayroll() {
   const payroll = bankState.payroll;
-  const employees = payroll.employees;
-  const included = employees.filter((employee) => employee.included);
-  const total = included.reduce((sum, employee) => sum + employee.amount_minor, 0);
-  const payrollStatus = { draft: "Черновик", awaiting: "На подписи", completed: "Выплачен" }[payroll.status] ?? payroll.status;
+  if (!payroll) return;
+  const employees = payroll.employees ?? [];
+  const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
   document.querySelector("#payroll-summary").replaceChildren(
     dataRow(payroll.registry, `Включено: ${included.length} из ${employees.length} · выплата 5-го числа`, formatAmount(total) + " BYN", payrollStatus),
   );
-  const submitRegistry = document.querySelector("#payroll-submit");
-  submitRegistry.disabled = payroll.status === "awaiting" || payroll.status === "completed" || !included.length;
-  submitRegistry.textContent = payroll.status === "completed" ? "Реестр выплачен" :
-    payroll.status === "awaiting" ? "Реестр ожидает подписи" : "Отправить реестр на подпись";
+  document.querySelector("#payroll-history").replaceChildren(...(payroll.history ?? []).map((payout) =>
+    dataRow("Зарплата за " + payout.period, "Сотрудников: " + payout.employee_count + " · " + formatDate(payout.date),
+      formatAmount(payout.amount_minor) + " BYN", "Выплачено"),
+  ));
   document.querySelector("#employee-list").replaceChildren(...employees.map((employee) =>
     dataRow(
       employee.number + ". " + employee.name,
@@ -767,10 +800,11 @@ function renderPayroll() {
       actionGroup(actionButton("Изменить", () => editEmployee(employee))),
     )
   ));
-  document.querySelector("#certificate-list").replaceChildren(...payroll.certificates.map((certificate) =>
+  document.querySelector("#certificate-list").replaceChildren(...(payroll.certificates ?? []).map((certificate) =>
     dataRow(certificate.title, certificate.document + " · действительна до " + formatDate(certificate.valid_until), "", certificate.status)
   ));
   const project = payroll.salary_project_info;
+  if (!project) return;
   document.querySelector("#salary-project").replaceChildren(
     dataRow(payroll.salary_project, project.bank + " · день выплаты: " + project.payout_day, "", project.status),
     dataRow("Сотрудники в проекте", project.note, String(payroll.employees.length)),
@@ -778,7 +812,10 @@ function renderPayroll() {
 }
 
 function renderProducts() {
-  document.querySelector("#card-list").replaceChildren(...bankState.cards.map((card) =>
+  fillActionOptions("card_status", bankState.cards ?? [], (row) => row.number + " · " + row.status);
+  fillActionOptions("loan_repayment", (bankState.credits ?? []).filter((row) => row.outstanding_minor > 0),
+    (row) => row.id + " · " + row.product);
+  document.querySelector("#card-list").replaceChildren(...(bankState.cards ?? []).map((card) =>
     dataRow(
       card.title + " " + card.number,
       card.holder + " · счёт " + card.reference + " · действует до " + card.expires,
@@ -790,7 +827,7 @@ function renderProducts() {
       ),
     )
   ));
-  document.querySelector("#credit-list").replaceChildren(...bankState.credits.map((credit) =>
+  document.querySelector("#credit-list").replaceChildren(...(bankState.credits ?? []).map((credit) =>
     dataRow(
       credit.product,
       credit.id + " · " + credit.rate + " · до " + formatDate(credit.maturity) + " · " + credit.purpose,
@@ -801,10 +838,10 @@ function renderProducts() {
         : null,
     )
   ));
-  document.querySelector("#credit-offers").replaceChildren(...bankState.credit_offers.map((offer) =>
+  document.querySelector("#credit-offers").replaceChildren(...(bankState.credit_offers ?? []).map((offer) =>
     dataRow(offer.title, offer.limit + " · " + offer.rate + " · " + offer.term + " · " + offer.security + ". " + offer.note)
   ));
-  document.querySelector("#deposit-list").replaceChildren(...bankState.deposits.map((deposit) =>
+  document.querySelector("#deposit-list").replaceChildren(...(bankState.deposits ?? []).map((deposit) =>
     dataRow(
       deposit.product,
       deposit.id + " · " + deposit.rate + " · до " + formatDate(deposit.maturity) + " · автопродление: " + deposit.auto_renewal,
@@ -812,12 +849,18 @@ function renderProducts() {
       deposit.status,
     )
   ));
-  document.querySelector("#deposit-offers").replaceChildren(...bankState.deposit_offers.map((offer) =>
-    dataRow(
-      offer.title, offer.min_amount + " · " + offer.rate + " · " + offer.term + " · " + offer.payout + ". " + offer.note,
-      "", "", actionGroup(actionButton("Оформить", () => openDeposit(offer))),
-    )
+  document.querySelector("#deposit-offers").replaceChildren(...(bankState.deposit_offers ?? []).map((offer) =>
+    dataRow(offer.title, offer.min_amount + " · " + offer.rate + " · " + offer.term + " · " + offer.payout + ". " + offer.note)
   ));
+}
+
+function fillActionOptions(type, rows, label) {
+  const field = document.querySelector('[data-action-form="' + type + '"] [name="target"]');
+  if (!field) return;
+  const previous = field.value;
+  field.replaceChildren(...rows.map((row) => new Option(label(row), row.id)));
+  if (rows.some((row) => row.id === previous)) field.value = previous;
+  field.form.querySelector('button[type="submit"]').disabled = rows.length === 0;
 }
 
 function renderPartners() {
@@ -1015,6 +1058,7 @@ document.querySelector("#counterparty-add").addEventListener("click", () => {
 
 function renderOrganization() {
   const organization = bankState.organization;
+  if (!organization) return;
   const rows = [
     ["Полное наименование", organization.name],
     ["УНП", organization.unp],
@@ -1273,6 +1317,12 @@ documentForm.addEventListener("submit", async (event) => {
     document.querySelector("#document-amount").focus();
     return;
   }
+  const reserve = String(fields.get("minimum_remaining") ?? "").trim().replace(",", ".");
+  if (reserve && !/^\d{1,9}(?:\.\d{1,2})?$/.test(reserve)) {
+    documentStatus.textContent = "Введите минимальный остаток в BYN с точностью до двух знаков после запятой.";
+    documentForm.elements.minimum_remaining.focus();
+    return;
+  }
   const submitters = [...documentForm.querySelectorAll("button[type=submit]")];
   if (closeDocument.disabled) return;
   const action = event.submitter?.value ?? "draft";
@@ -1291,6 +1341,7 @@ documentForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({
         recipient,
         amount_minor: Math.round(Number(amount) * 100),
+        minimum_remaining: Math.round(Number(reserve) * 100),
         purpose: fields.get("purpose"),
         awaiting: action === "awaiting",
       }),
@@ -1558,22 +1609,178 @@ function addMessage(author, text, fromUser = false, steps = []) {
   return item;
 }
 
+async function postBankAction(path, body) {
+  const response = await apiFetch("/api/actions/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(typeof result.detail === "string" ? result.detail : "Проверьте параметры операции.");
+  }
+  return result;
+}
+
+function appendAction(container, action) {
+  const card = element("div", "draft-preview");
+  card.dataset.bankActionId = action.id;
+  const list = element("ul", "");
+  const payroll = action.type === "payroll";
+  const currency = " " + (action.currency ?? "BYN");
+  card.append(element("strong", "", payroll ? action.registry + " · " + action.period : action.title));
+  if (payroll) {
+    card.append(element("p", "", "Счёт списания " + action.account));
+    for (const row of action.lines) {
+      list.append(element("li", "", row.name + " · " + row.payout_account + " · " + formatAmount(row.amount_minor) + currency));
+    }
+    list.append(element("li", "", "К выплате " + formatAmount(action.amount_minor) + currency
+      + " · остаток после " + formatAmount(action.balance_after_minor) + currency));
+  } else {
+    for (const detail of action.details) list.append(element("li", "", detail));
+    for (const movement of action.movements) {
+      const unit = " " + movement.currency;
+      const sign = movement.change_minor < 0 ? "−" : "+";
+      list.append(element("li", "", movement.account + " · " + sign + formatAmount(movement.change_minor) + unit
+        + " · остаток после " + formatAmount(movement.balance_before_minor + movement.change_minor) + unit));
+    }
+  }
+  const notice = element("p", "chat-engine");
+  notice.setAttribute("role", "status");
+  const form = element("form", "action-controls");
+  const label = element("label", "", "Демокод подтверждения ");
+  const code = element("input", "");
+  code.inputMode = "numeric";
+  code.pattern = "[0-9]{4}";
+  code.maxLength = 4;
+  code.required = true;
+  label.append(code);
+  const send = element("button", "button secondary", "Получить демокод");
+  const confirm = element("button", "button primary", payroll ? "Подтвердить выплату" : "Подтвердить действие");
+  const cancel = element("button", "button secondary", "Отменить");
+  const edit = element("button", "button secondary", "Изменить");
+  send.type = cancel.type = edit.type = "button";
+  confirm.type = "submit";
+  form.hidden = true;
+  form.append(label, confirm);
+  const controls = element("div", "action-controls");
+  controls.append(send, cancel, edit);
+  card.append(
+    list,
+  );
+  if (payroll || action.reserve_minor > 0) {
+    card.append(element("p", "", "Резерв " + formatAmount(action.reserve_minor) + " BYN"));
+  }
+  card.append(element("p", "chat-engine", "Предпросмотр действует до " + new Date(action.expires_at).toLocaleTimeString()),
+    controls, form, notice);
+  const buttons = [send, confirm, cancel, edit];
+  const run = async (operation, onSuccess, body) => {
+    buttons.forEach((button) => { button.disabled = true; });
+    notice.textContent = "Проверяем…";
+    try {
+      const result = await postBankAction(encodeURIComponent(action.id) + "/" + operation, body);
+      onSuccess(result);
+    } catch (error) {
+      notice.textContent = error.name === "TimeoutError" ? "Сервер не ответил. Проверьте историю выплат." : error.message;
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  };
+  send.addEventListener("click", () => run("sms", (result) => {
+    notice.textContent = "Демокод " + result.code + ". Он действует " + result.expires_in + " с.";
+    form.hidden = false;
+    code.focus();
+  }));
+  const closeAction = () => {
+    notice.textContent = "Действие отменено. Состояние банка не изменилось.";
+    form.hidden = controls.hidden = true;
+    notice.tabIndex = -1;
+    notice.focus();
+  };
+  card.addEventListener("bank-action-cancelled", closeAction);
+  cancel.addEventListener("click", () => run("cancel", closeAction));
+  edit.addEventListener("click", () => run("cancel", () => {
+    closeAction();
+    const sourceForm = document.querySelector('[data-action-form="' + action.type + '"]');
+    if (!sourceForm) return;
+    if (payroll) sourceForm.elements.period.value = action.period;
+    else {
+      if (sourceForm.elements.target) sourceForm.elements.target.value = action.input.target;
+      if (sourceForm.elements.direction) sourceForm.elements.direction.value = action.input.direction;
+      if (sourceForm.elements.amount) sourceForm.elements.amount.value = (action.input.amount_minor / 100).toFixed(2);
+    }
+    const view = sourceForm.closest(".view");
+    const focusForm = () => requestAnimationFrame(() => sourceForm.querySelector("input, select").focus());
+    if (view.hidden) {
+      window.addEventListener("hashchange", focusForm, { once: true });
+      location.hash = view.id;
+    } else {
+      focusForm();
+    }
+  }));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run("confirm", (result) => {
+      notice.textContent = payroll ? "Демовыплата проведена. Сотрудников: " + result.employee_count
+        + ". Сумма " + formatAmount(result.amount_minor) + currency + "." : "Готово. " + result.title + " выполнено в демобанке.";
+      form.hidden = controls.hidden = true;
+      notice.tabIndex = -1;
+      notice.focus();
+      loadBank();
+    }, { code: code.value });
+  });
+  container.append(card);
+}
+
+for (const form of document.querySelectorAll("[data-action-form]")) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const feedback = form.parentElement.querySelector("[data-action-feedback]");
+    const preview = form.parentElement.querySelector("[data-action-preview]");
+    const submitAction = form.querySelector('button[type="submit"]');
+    const data = new FormData(form);
+    const type = form.dataset.actionForm;
+    submitAction.disabled = true;
+    feedback.textContent = "Проверяем…";
+    try {
+      let action;
+      if (type === "payroll") {
+        action = await postBankAction("payroll", { period: data.get("period") });
+      } else {
+        const amount = String(data.get("amount") ?? "0").replace(/\s/g, "").replace(",", ".");
+        if (!/^\d{1,9}(?:\.\d{1,2})?$/.test(amount)) throw new Error("Введите сумму с точностью до двух знаков после запятой.");
+        action = await postBankAction("product", {
+          type, target: data.get("target") ?? "BYN", direction: data.get("direction") ?? "",
+          amount_minor: Math.round(Number(amount) * 100),
+        });
+      }
+      appendAction(preview, action);
+      feedback.textContent = "Предпросмотр готов.";
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      submitAction.disabled = false;
+    }
+  });
+}
+
 function appendDraft(message, payment) {
+  const revision = bankState.revision;
   const card = element("div", "draft-preview");
   const open = element("button", "button secondary", "Открыть поручение № " + payment.id);
   const approve = element("button", "button primary", "Подтвердить по СМС");
   open.type = "button";
   approve.type = "button";
   open.addEventListener("click", () => {
-    showPayment(bankState.payments.find((current) => current.id === payment.id) ?? payment);
+    const current = revision === bankState.revision && bankState.payments.find((item) => item.id === payment.id);
+    if (current) showPayment(current, "", revision);
+    else showDetails("Поручение больше недоступно", [["Что сделать", "Откройте актуальное поручение в «Расчётах»."]]);
   });
   approve.addEventListener("click", () => {
-    const current = bankState.payments.find((item) => item.id === payment.id);
-    if (!current) {
-      approve.disabled = true;
-      return;
-    }
-    showPayment(current);
+    const current = revision === bankState.revision && bankState.payments.find((item) => item.id === payment.id);
+    if (!current) return open.click();
+    showPayment(current, "", revision);
     if (current.status === "awaiting" && !paymentAction.hidden) sendSms();
   });
   card.append(
@@ -1583,6 +1790,9 @@ function appendDraft(message, payment) {
   );
   if (payment.similar_payment_date) {
     card.append(element("p", "draft-warning", "Похожее списание было " + formatDate(payment.similar_payment_date) + "."));
+  }
+  if (payment.minimum_remaining) {
+    card.append(element("p", "", "Условие платежа: остаток не ниже " + formatAmount(payment.minimum_remaining) + " BYN"));
   }
   if (payment.status === "awaiting") card.append(approve);
   card.append(open);
@@ -1659,9 +1869,19 @@ form.addEventListener("submit", async (event) => {
       throw new Error(typeof detail.detail === "string" ? detail.detail : "Сервис ответил ошибкой " + response.status + ".");
     }
     const result = await response.json();
-    renderBank(result.bank_state);
+    try {
+      renderBank(result.bank_state);
+    } catch {
+      bankError.hidden = false;
+    }
     const reply = addMessage("Помощник", result.reply, false, result.steps);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
+    if (result.pending_action) appendAction(reply, result.pending_action);
+    if (result.cancelled_action_id) {
+      for (const card of messages.querySelectorAll("[data-bank-action-id]")) {
+        if (card.dataset.bankActionId === result.cancelled_action_id) card.dispatchEvent(new Event("bank-action-cancelled"));
+      }
+    }
     appendSources(reply, result.sources ?? []);
     const modelLabels = {
       responded: "OpenRouter ответил",

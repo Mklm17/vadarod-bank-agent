@@ -242,6 +242,34 @@ def statement_summary(query: str) -> tuple[str, list[str]]:
     )
 
 
+AVAILABLE_MONTHS_QUERY = re.compile(
+    r"\b(?:в\s+каких|за\s+какие|какие)\s+месяц\w*\b|\bза\s+какие\s+периоды\b"
+)
+
+
+def available_operation_months(query: str) -> tuple[str, list[str]]:
+    currency = _currency(query)
+    year = re.search(r"\b20\d{2}\b", query)
+    incoming = bool(re.search(r"поступлен|зачислен|входящ", query))
+    outgoing = bool(re.search(r"плат[её]ж|списан|расход|исходящ", query))
+    counts = Counter(
+        row["date"][:7]
+        for row, _ in _period_rows(get_bank_state(), (date.min, date.max), currency)
+        if (not year or row["date"][:4] == year.group())
+        and (not incoming or outgoing or row["amount_minor"] > 0)
+        and (not outgoing or incoming or row["amount_minor"] < 0)
+    )
+    steps = ["Доступные месяцы рассчитаны по датам проведённых операций в выписке."]
+    if not counts:
+        return "В выписке нет операций по этим условиям. Можно проверить другой год или валюту.", steps
+    names = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август",
+             "сентябрь", "октябрь", "ноябрь", "декабрь")
+    title = ("Исходящие платежи были" if outgoing and not incoming
+             else "Поступления были" if incoming and not outgoing else "Операции были")
+    months = ", ".join(f"{names[int(month[5:7]) - 1]} {month[:4]}" for month in sorted(counts, reverse=True))
+    return f"{title} в следующие месяцы: {months}. Хотите сводку за один из них?", steps
+
+
 def compare_statement_periods(query: str) -> tuple[str, list[str]]:
     months = re.findall(r"\b((?:" + "|".join(MONTHS) + r")[а-яё]*)\b(?:\s+(20\d{2})\b)?", query)
     dates = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", query)
@@ -307,11 +335,13 @@ def _accounts(accounts: list[dict]) -> str:
 def forecast_reply() -> tuple[str, list[str]]:
     account, debts, end = get_monthly_forecast()
     balance = account["balance_minor"]
+    reserve = account.get("minimum_balance_minor", 0)
     steps = ["Взяли текущий остаток основного счёта в BYN.", "Проверили календарь известных списаний до конца месяца."]
     if not debts:
+        reserve_text = f" Установлен минимальный остаток {format_amount(reserve)}." if reserve else ""
         return (
             f"Сейчас доступно {format_amount(balance)}. В демокалендаре до {end} нет будущих списаний, "
-            "поэтому проверить, хватит ли денег на все расходы, по этим данным нельзя.",
+            "поэтому проверить, хватит ли денег на все расходы, по этим данным нельзя." + reserve_text,
             steps,
         )
     total = sum(item["amount_minor"] for item in debts)
@@ -322,6 +352,10 @@ def forecast_reply() -> tuple[str, list[str]]:
         if remaining >= 0 else f"На известные списания не хватает {format_amount(-remaining)}."
     )
     steps.append(f"Из остатка {format_amount(balance)} вычли известные списания {format_amount(total)}.")
+    if reserve:
+        conclusion += (f" Минимальный остаток {format_amount(reserve)} "
+                       + ("сохранится." if remaining >= reserve else "будет нарушен."))
+        steps.append("Сравнили прогноз с установленным минимальным остатком.")
     return (
         f"{conclusion}\n\nТекущий остаток — {format_amount(balance)}. "
         f"Известные списания до {end} — {format_amount(total)}:\n{items}\n\n"

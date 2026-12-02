@@ -1,10 +1,16 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        VADAROD_BUILD_VOICE: "${VADAROD_BUILD_VOICE:-1}"
+        VADAROD_BUILD_OCR: "${VADAROD_BUILD_OCR:-1}"
     restart: unless-stopped
     environment:
       VADAROD_PUBLIC: "1"
-      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in the server environment}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      VADAROD_ENABLE_VOICE: "${VADAROD_ENABLE_VOICE:-1}"
+      VADAROD_ENABLE_OCR: "${VADAROD_ENABLE_OCR:-1}"
       OPENROUTER_MODEL: "${OPENROUTER_MODEL:-qwen/qwen3-30b-a3b-instruct-2507}"
     volumes:
       - audit:/app/var

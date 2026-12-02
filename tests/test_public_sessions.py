@@ -9,6 +9,24 @@ from main import PUBLIC_SESSION_COOKIE, app
 
 class PublicSessions(unittest.TestCase):
     @patch("main.PUBLIC_DEMO", True)
+    def test_public_actions_require_same_origin_when_browser_provides_origin(self):
+        with TestClient(app, base_url="https://demo.example.test") as client:
+            client.get("/")
+            action = {"period": "2026-11"}
+            self.assertEqual(client.post("/api/actions/payroll", json=action,
+                                        headers={"Origin": "https://foreign.example.test"}).status_code, 403)
+            self.assertEqual(client.post("/api/actions/payroll", json=action,
+                                        headers={"Origin": "https://demo.example.test"}).status_code, 201)
+
+    def test_health_remains_available_with_optional_components_disabled(self):
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "", "VADAROD_ENABLE_VOICE": "0", "VADAROD_ENABLE_OCR": "0"}), TestClient(app) as client:
+            response = client.get("/healthz")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {
+                "status": "ok", "voice": False, "document": False, "openrouter_configured": False,
+            })
+
+    @patch("main.PUBLIC_DEMO", True)
     @patch("llm.choose_bank_tool", return_value=None)
     def test_guest_sessions_isolate_chat_codes_and_ledger(self, _model):
         first = TestClient(app, base_url="https://demo.example.test")
