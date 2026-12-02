@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="page-type" content="software">
     <meta name="site-kind" content="software">
-    <title>СберБизнес Беларусь — демо VADAROD</title>
+    <title>СберБизнес Беларусь | VADAROD</title>
     <meta name="description" content="Демо-кабинет бизнес-банка для ИП: счета, выписки, платежи и ИИ-помощник.">
     <meta name="theme-color" content="#f2f6f6">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -45,7 +45,7 @@
         <span><strong>СБЕР</strong> Бизнес</span>
       </a>
       <div class="profile">
-        <span class="profile-tag">Деморежим</span>
+        <span class="profile-tag">Синтетические данные</span>
         <span class="profile-avatar" aria-hidden="true">АЛ</span>
         <span class="profile-owner" data-owner>ИП Алексей Ланской</span>
       </div>
@@ -66,7 +66,7 @@
     <div class="shell">
       <main class="content" id="content" tabindex="-1">
         <div class="bank-error" id="bank-error" role="status" hidden>
-          <span>Не удалось загрузить данные демобанка.</span>
+          <span>Не удалось загрузить данные банковского кабинета.</span>
           <button type="button" class="button secondary" id="bank-retry">Повторить</button>
         </div>
 
@@ -295,18 +295,18 @@
           <div class="module-stack">
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Компании партнёров</h2>
-              <p>Справочник контрагентов демобанка с реквизитами и контактами</p>
+              <p>Справочник компаний-партнёров с реквизитами и контактами</p>
               <div class="data-list" id="partner-list"><p class="empty-state">Загружаем партнёров...</p></div>
               <button type="button" class="button secondary" id="counterparty-add" disabled>Добавить контрагента</button>
             </article>
             <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg>Проверка контрагента</h2>
-              <p>Поиск по наименованию или УНП в справочнике демобанка</p>
+              <p>Поиск компании по наименованию или УНП</p>
               <form class="module-form" id="counterparty-search"><label>Наименование или УНП <input name="recipient" maxlength="80" required></label><button class="button primary" type="submit">Найти</button></form>
               <p role="status" id="counterparty-result"></p>
             </article>
             <article class="module-card">
-              <h2><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Курсы валют</h2><p>Покупка и продажа валюты в демобанке</p>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>Курсы валют</h2><p>Покупка и продажа валюты по курсам кабинета</p>
               <button type="button" class="module-link" data-open-rates disabled>Посмотреть курсы</button>
               <form class="module-form" data-action-form="exchange">
                 <label>Направление <select name="direction" required><option value="buy">Купить за BYN</option><option value="sell">Продать за BYN</option></select></label>
@@ -347,8 +347,8 @@
               <label class="settings-control"><input type="checkbox" id="hide-account-balances"> Скрывать остатки на главной</label>
             </article>
             <article class="module-card">
-              <h2><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Демонстрация сбоя API</h2>
-              <p>Имитация технической ошибки 500 на стороне демобанка</p>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>Проверка сбоя API</h2>
+              <p>Проверка реакции кабинета на техническую ошибку 500</p>
               <label class="settings-control"><input type="checkbox" id="failure-mode"> Включить режим сбоя API</label>
               <p class="details-status" id="failure-status" role="status"></p>
             </article>
@@ -362,19 +362,19 @@
         <section id="assistant" class="view" aria-labelledby="chat-heading" hidden>
           <header class="page-heading">
             <h1 id="chat-heading" tabindex="-1">Помощник</h1>
-            <p>Ответы по счету и операциям демобанка</p>
+            <p>Ответы по счёту и операциям кабинета</p>
           </header>
           <div class="assistant-grid">
             <div class="panel chat">
               <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
                 <li class="message">
                   <strong>Помощник</strong>
-                  <p>Здравствуйте! Спросите про остаток, выписку или платёж — отвечу по данным демобанка.</p>
+                  <p>Здравствуйте! Спросите про остаток, выписку или платёж — отвечу по данным кабинета.</p>
                 </li>
               </ol>
               <form class="composer" id="chat-form">
-                <section class="quick-scenarios" aria-label="Быстрые демо-сценарии">
-                  <strong>Демо-сценарии</strong>
+                <section class="quick-scenarios" aria-label="Готовые сценарии помощника">
+                  <strong>Сценарии помощника</strong>
                   <div class="quick-scenario-buttons">
                     <button class="prompt quick-demo" type="button" data-demo="analytics-context">Аналитика + контекст</button>
                     <button class="prompt quick-demo" type="button" data-demo="payment-shield">Повтор платежа + Щит</button>
@@ -447,7 +447,7 @@
 
     <dialog id="currency-rates" aria-labelledby="rates-title">
       <h2 id="rates-title">Курсы валют</h2>
-      <p class="details-status">Демонстрационные курсы в BYN</p>
+      <p class="details-status">Условные курсы обмена в BYN</p>
       <table class="rate-table">
         <thead><tr><th scope="col">Валюта</th><th scope="col">Покупка</th><th scope="col">Продажа</th></tr></thead>
         <tbody id="rate-rows"></tbody>

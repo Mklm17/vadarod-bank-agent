@@ -1,5 +1,6 @@
 """Локальные сценарии чата на вымышленных данных."""
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -27,22 +28,34 @@ from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
     PaymentError,
+    DEMO_RATES,
     analyze_cashflow_forecast,
     counterparty_in_message,
     create_payment_draft,
+    get_monthly_forecast_data,
     expense_kind,
     find_counterparty,
     find_latest_outgoing,
     format_amount,
     get_balance,
     get_bank_state,
+    get_payments,
     get_forecast,
     get_transactions,
+    prepare_pending_action,
 )
 from knowledge_base import answer as knowledge_answer, where as knowledge_where
-from openrouter_intent import choose_bank_tool
+from openrouter_intent import (
+    choose_bank_tool,
+    complete_agent,
+    model_configured,
+    MODEL_STATUS,
+    validate_agent_arguments,
+)
 
 LAST_TOOL_CALL: ContextVar[dict | None] = ContextVar("last_tool_call", default=None)
+LAST_PENDING_ACTION: ContextVar[dict | None] = ContextVar("last_pending_action", default=None)
+LAST_TOOL_CALLS: ContextVar[tuple[dict, ...]] = ContextVar("last_tool_calls", default=())
 TOOL_DATA_SOURCES = {
     "statement": "bank_mock.get_transactions",
     "balance": "bank_mock.get_balance",
@@ -58,11 +71,22 @@ TOOL_DATA_SOURCES = {
 
 def clear_tool_call() -> None:
     LAST_TOOL_CALL.set(None)
+    LAST_PENDING_ACTION.set(None)
+    LAST_TOOL_CALLS.set(())
 
 
 def last_tool_call() -> dict | None:
     call = LAST_TOOL_CALL.get()
     return call.copy() if call else None
+
+
+def last_pending_action() -> dict | None:
+    action = LAST_PENDING_ACTION.get()
+    return action.copy() if action else None
+
+
+def last_tool_calls() -> list[dict]:
+    return [call.copy() for call in LAST_TOOL_CALLS.get()]
 
 
 def _record_tool_call(tool: str, arguments: dict, status: str, error_type: str | None = None) -> None:
@@ -76,8 +100,314 @@ def _record_tool_call(tool: str, arguments: dict, status: str, error_type: str |
     if error_type:
         call["error_type"] = error_type
     LAST_TOOL_CALL.set(call)
+    LAST_TOOL_CALLS.set((*LAST_TOOL_CALLS.get(), call))
     record("agent.tool_call", tool=tool, arguments=safe_arguments, source=call["source"],
            status=status, error_type=error_type or "")
+
+
+UNIVERSAL_TOOL_SOURCES = {
+    "get_accounts_and_rates": "bank_mock.get_bank_state",
+    "get_operations_analytics": "bank_mock.get_transactions",
+    "get_forecast": "bank_mock.get_forecast",
+    "get_payroll_info": "bank_mock.get_bank_state.payroll",
+    "get_products_and_partners": "bank_mock.get_bank_state",
+    "propose_payment": "bank_mock.prepare_pending_action",
+    "propose_transfer": "bank_mock.prepare_pending_action",
+    "propose_payroll_change": "bank_mock.prepare_pending_action",
+    "propose_card_action": "bank_mock.prepare_pending_action",
+    "propose_credit_or_deposit": "bank_mock.prepare_pending_action",
+    "propose_directory_or_certificate": "bank_mock.prepare_pending_action",
+}
+
+
+def _agent_bank_summary(bank: dict) -> dict:
+    return {
+        "accounts": [
+            {"id": item["reference"], "label": item["label"], "currency": item["currency"]}
+            for item in bank["accounts"]
+        ],
+        "organization": bank["organization"],
+        "employees": [
+            {"id": item["id"], "name": item["name"]}
+            for item in bank["payroll"]["employees"]
+        ],
+        "cards": [
+            {"id": item["id"], "number": item["number"], "holder": item["holder"],
+             "status": item["status"]}
+            for item in bank["cards"]
+        ],
+        "credits": [
+            {"id": item["id"], "product": item["product"], "status": item["status"]}
+            for item in bank["credits"]
+        ],
+        "counterparties": [
+            {"name": item["name"], "unp": item["unp"], "account_reference": item["reference"]}
+            for item in bank["counterparties"]
+        ],
+    }
+
+
+def _period_argument(arguments: dict, first: str = "period_from", last: str = "period_to") -> str | None:
+    start, end = arguments.get(first), arguments.get(last)
+    if start and end and start > end:
+        raise PaymentError(422, "Дата начала периода позже даты окончания.")
+    if start and end:
+        return f"{start} {end}"
+    if start:
+        return f"{start} 2099-12-31"
+    if end:
+        return f"2000-01-01 {end}"
+    return None
+
+
+def _execute_agent_read(tool: str, arguments: dict) -> dict:
+    bank = get_bank_state()
+    if tool == "get_accounts_and_rates":
+        return {
+            "accounts": get_balance()["accounts"],
+            "organization": bank["organization"],
+            "currency_rates": bank["currency_rates"],
+        }
+    if tool == "get_operations_analytics":
+        mode = arguments.get("mode", "list")
+        record_type = arguments.get("record_type", "operations")
+        currency = arguments.get("account_currency")
+        direction = arguments.get("direction", "all")
+        counterparty = arguments.get("counterparty")
+        category = arguments.get("category")
+        period = _period_argument(arguments)
+        if record_type == "payments":
+            statuses = {arguments["status"]} if arguments.get("status") else None
+            return get_payments(
+                statuses=statuses,
+                period=period,
+                counterparty=counterparty,
+                limit=100,
+            )
+        if mode == "compare":
+            first = period
+            second = _period_argument(arguments, "compare_period_from", "compare_period_to")
+            if not first or not second:
+                raise PaymentError(422, "Для сравнения укажите даты обоих периодов.")
+            from bank_mock import compare_transactions
+            return compare_transactions(first, second, currency=currency)
+        group_by = arguments.get("top_by") if mode == "top" else None
+        return get_transactions(
+            period=period,
+            category=category,
+            counterparty=counterparty,
+            tx_type=None if direction == "all" else direction,
+            currency=currency,
+            limit=100,
+            group_by=group_by,
+        )
+    if tool == "get_forecast":
+        monthly = get_monthly_forecast_data()
+        start = date.fromisoformat(monthly["from"])
+        end = date.fromisoformat(monthly["to"])
+        days = arguments.get("days", (end - start).days + 1)
+        expenses = arguments.get("hypothetical_expenses", [])
+        if expenses:
+            return analyze_cashflow_forecast(expenses, days)
+        return get_forecast(days)
+    if tool == "get_payroll_info":
+        payroll = bank["payroll"]
+        employee = arguments.get("employee")
+        if employee:
+            term = employee.casefold()
+            payroll = {
+                **payroll,
+                "employees": [item for item in payroll["employees"]
+                              if term == item["id"].casefold() or term in item["name"].casefold()],
+            }
+        return payroll
+    if tool == "get_products_and_partners":
+        section = arguments.get("section", "all")
+        values = {
+            "cards": bank["cards"],
+            "credits": bank["credits"],
+            "deposits": bank["deposits"],
+            "partners": bank["counterparties"],
+            "programs": {"credit_offers": bank["credit_offers"], "deposit_offers": bank["deposit_offers"]},
+        }
+        return values if section == "all" else {section: values.get(section, [])}
+    raise PaymentError(422, "Неизвестный инструмент чтения.")
+
+
+def _agent_final(message: dict) -> tuple[str, list[str]]:
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return "Не удалось сформировать ответ. Уточните запрос.", []
+    if re.search(r"<tool_call\b|</tool_call\s*>", content, re.IGNORECASE):
+        return "Не удалось безопасно обработать служебный вызов. Уточните, какие данные показать.", []
+    try:
+        result = json.loads(content)
+    except (TypeError, ValueError):
+        return "Не удалось сформировать проверенный ответ. Уточните запрос.", []
+    if not isinstance(result, dict) or not isinstance(result.get("reply"), str):
+        return "Не удалось сформировать проверенный ответ. Уточните запрос.", []
+    steps = result.get("steps", [])
+    if not isinstance(steps, list) or not all(isinstance(step, str) for step in steps):
+        steps = []
+    return result["reply"].strip(), steps
+
+
+def _text_tool_calls(content: object, step_number: int) -> list[dict] | None:
+    if not isinstance(content, str):
+        return None
+    match = re.fullmatch(r"\s*<tool_call>\s*(\{.*\})\s*</tool_call>\s*", content, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    try:
+        call = json.loads(match.group(1))
+    except (TypeError, ValueError):
+        return None
+    name = call.get("name") if isinstance(call, dict) else None
+    arguments = call.get("arguments", {}) if isinstance(call, dict) else {}
+    if name == "get_counterparty_details":
+        name, arguments = "get_products_and_partners", {"section": "partners"}
+    if not isinstance(name, str) or not validate_agent_arguments(name, arguments):
+        return None
+    return [{
+        "id": f"text-tool-{step_number}",
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+    }]
+
+
+def _universal_agent_turn(
+    message: str,
+    history: tuple[dict, ...] | list[dict],
+    session_state: dict,
+) -> tuple[str, list[str], dict | None] | None:
+    if not model_configured() or MODEL_STATUS.get() == "unavailable":
+        return None
+    bank = get_bank_state()
+    context_text = {
+        "current_bank_state": _agent_bank_summary(bank),
+        "pending_action": session_state.get("pending_action"),
+    }
+    messages = [
+        {"role": "system", "content": "Актуальный контекст кабинета: " + json.dumps(context_text, ensure_ascii=False)},
+        *[
+            {"role": item["role"], "content": item["content"]}
+            for item in history[-10:]
+            if item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str)
+        ],
+        {"role": "user", "content": message},
+    ]
+    tool_steps: list[str] = []
+    pending_action = None
+    clarification = None
+
+    for step_number in range(3):
+        response = complete_agent(messages)
+        if response is None:
+            if pending_action:
+                reply = f"Подготовлено действие «{pending_action['title']}». Проверьте параметры и подтвердите его в карточке."
+                return reply, tool_steps, pending_action
+            return None
+        calls = response.get("tool_calls")
+        if not calls:
+            calls = _text_tool_calls(response.get("content"), step_number)
+            if not calls:
+                reply, model_steps = _agent_final(response)
+                if reply.startswith("Не удалось сформировать проверенный ответ."):
+                    reply = (
+                        f"Подготовил действие «{pending_action['title']}». Проверьте параметры в карточке."
+                        if pending_action else
+                        "Не удалось надёжно сформировать ответ. Повторите запрос короче или уточните период, счёт либо контрагента."
+                    )
+                return reply, [*tool_steps, *model_steps], pending_action
+        if not isinstance(calls, list) or len(calls) > 4:
+            return "Запрос получился неоднозначным. Уточните, какое действие нужно выполнить.", tool_steps, None
+        messages.append({
+            "role": "assistant",
+            "content": response.get("content"),
+            "tool_calls": calls,
+        })
+        for call in calls:
+            function = call.get("function", {})
+            name = function.get("name")
+            try:
+                arguments = json.loads(function.get("arguments", "{}"))
+            except (TypeError, ValueError):
+                arguments = None
+            if not validate_agent_arguments(name, arguments):
+                result = {"error": "Параметры инструмента не прошли проверку. Уточни недостающие данные."}
+                _record_tool_call(str(name), {}, "invalid", "InvalidToolArguments")
+            elif name == "clarify":
+                result = {"question": arguments["question"]}
+                clarification = arguments["question"]
+                tool_steps.append("Запрошено уточнение; банковские данные не изменялись.")
+                _record_tool_call(name, arguments, "completed")
+            elif name in ("get_accounts_and_rates", "get_operations_analytics", "get_forecast",
+                          "get_payroll_info", "get_products_and_partners"):
+                _record_tool_call(name, arguments, "started")
+                try:
+                    result = _execute_agent_read(name, arguments)
+                except PaymentError as error:
+                    if error.status_code >= 500:
+                        raise
+                    result = {"error": str(error)}
+                    _record_tool_call(name, arguments, "error", type(error).__name__)
+                else:
+                    _record_tool_call(name, arguments, "completed")
+                    tool_steps.append(f"Проверены данные через {name}.")
+            else:
+                if pending_action:
+                    result = {"error": "За один ход можно подготовить только одно действие."}
+                else:
+                    _record_tool_call(name, arguments, "started")
+                    try:
+                        pending_action = prepare_pending_action(name, arguments)
+                    except PaymentError as error:
+                        if error.status_code >= 500:
+                            raise
+                        result = {"error": str(error)}
+                        _record_tool_call(name, arguments, "error", type(error).__name__)
+                    else:
+                        LAST_PENDING_ACTION.set(pending_action)
+                        result = {"pending_action": pending_action}
+                        _record_tool_call(name, arguments, "completed")
+                        tool_steps.append("Параметры действия и доступность средств проверены; операция ожидает подтверждения.")
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id", ""),
+                "name": str(name),
+                "content": json.dumps(result, ensure_ascii=False, default=str),
+            })
+        if pending_action:
+            return (
+                f"Подготовлен предпросмотр «{pending_action['title']}». Операция не выполнена; "
+                "проверьте параметры и подтвердите действие в карточке.",
+                tool_steps,
+                pending_action,
+            )
+        if clarification:
+            return clarification, tool_steps, None
+
+    response = complete_agent(messages, tool_choice="none")
+    if response is not None:
+        reply, model_steps = _agent_final(response)
+        if reply.startswith("Не удалось сформировать проверенный ответ."):
+            reply = (
+                f"Подготовил действие «{pending_action['title']}». Проверьте параметры в карточке."
+                if pending_action else
+                "Не удалось надёжно сформировать ответ. Повторите запрос короче или уточните период, счёт либо контрагента."
+            )
+        return reply, [*tool_steps, *model_steps], pending_action
+    if pending_action:
+        return f"Подготовлено действие «{pending_action['title']}». Проверьте параметры и подтвердите его в карточке.", tool_steps, pending_action
+    return "Не удалось надёжно сформировать ответ. Повторите запрос короче или уточните период, счёт либо контрагента.", tool_steps, None
+
+
+def universal_agent_turn(
+    message: str,
+    history: tuple[dict, ...] | list[dict] = (),
+    session_state: dict | None = None,
+) -> tuple[str, list[str], dict | None] | None:
+    return _universal_agent_turn(message, history, session_state or {})
 
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
@@ -237,7 +567,7 @@ def payment_conversation(
         return "Сократите назначение платежа до 140 символов.", [], None, PaymentInput(recipient, amount, minimum_remaining=reserve)
     updated = PaymentInput(recipient, amount, purpose, reserve)
     if unsupported:
-        return "В демобанке поручения создаются в BYN. Какую сумму в BYN указать?", [], None, updated
+        return "Платёжные поручения оформляются в BYN. Какую сумму указать?", [], None, updated
     if not recipient:
         return "Кому заплатить? Напишите название компании или УНП.", ["Для поручения нужен получатель из справочника."], None, updated
     if amount is None:
@@ -249,7 +579,7 @@ def payment_conversation(
     if counterparty is None:
         return "Укажите получателя из справочника или его УНП.", [], None, PaymentInput(None, amount, purpose, reserve)
     reply, steps, payment = _draft(
-        counterparty, amount, purpose, [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."],
+        counterparty, amount, purpose, [f"Найдены реквизиты {counterparty['name']} в справочнике контрагентов."],
         minimum_remaining=reserve,
     )
     return reply, steps, payment, None if payment else updated
@@ -322,7 +652,7 @@ def payment_control_turn(
         return "Подтверждённое списание с известным получателем не найдено. Уточните назначение или компанию.", [], None, None
     amount = _parse_minor(historical["amount"].strip())
     reply, steps, payment = _draft(
-        recipient, amount, row["purpose"], [f"Найдено списание от {row['date']} в демовыписке."],
+        recipient, amount, row["purpose"], [f"Найдено списание от {row['date']} в выписке."],
         minimum_remaining=minimum,
     )
     return reply, steps, payment, None
@@ -339,22 +669,22 @@ def _history_request(action: str, recipient: str | None) -> tuple[str, list[str]
                          if item["amount_minor"] < 0 and item["name"] in suppliers),
                         key=lambda item: item["date"], default=None)
         if operation is None:
-            return "В выписке нет списаний поставщикам из демосправочника.", [], None
+            return "В выписке нет списаний поставщикам из справочника контрагентов.", [], None
         counterparty = suppliers[operation["name"]]
     else:
         counterparty = find_counterparty(recipient)
         operation = find_latest_outgoing(counterparty) if counterparty else None
     if counterparty is None:
         return "Контрагент не найден. Проверьте название или укажите УНП из справочника.", [], None
-    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике контрагентов."]
     if operation is None:
-        steps.append("В демовыписке по этому контрагенту нет списаний.")
+        steps.append("В выписке по этому контрагенту нет списаний.")
         return "Платёж не найден. Укажите другого контрагента или задайте сумму и назначение нового платежа.", steps, None
     amount = -operation["amount_minor"]
     purpose = operation["purpose"]
     shown_date = date.fromisoformat(operation["date"]).strftime("%d.%m.%Y")
-    result = f"Последний платёж {counterparty['name']} в демовыписке от {shown_date} на {format_amount(amount)}. Назначение: «{purpose}»."
-    steps.append(f"Найдено последнее списание в демовыписке от {shown_date}.")
+    result = f"Последний платёж {counterparty['name']} в выписке от {shown_date} на {format_amount(amount)}. Назначение: «{purpose}»."
+    steps.append(f"Найдено последнее списание в выписке от {shown_date}.")
     if action.casefold() == "повтори":
         reply, steps, draft = _draft(counterparty, amount, purpose, steps)
         return result + " " + reply, steps, draft
@@ -369,12 +699,12 @@ def _draft_from_message(message: str) -> tuple[str, list[str], dict | None]:
 
     counterparty = find_counterparty(match["recipient"])
     if counterparty is None:
-        return ("Получатель не найден. Проверьте название или УНП в справочнике демобанка.",
-                ["В справочнике демобанка нет точного совпадения."], None)
+        return ("Получатель не найден. Проверьте название или УНП в справочнике контрагентов.",
+                ["В справочнике контрагентов нет точного совпадения."], None)
 
     amount = _parse_minor(match["amount"])
     purpose = re.sub(r"^назначение\s*:\s*", "", match["purpose"], flags=re.IGNORECASE).strip()
-    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике демобанка."]
+    steps = [f"Найдены реквизиты {counterparty['name']} в справочнике контрагентов."]
     return _draft(counterparty, amount, purpose, steps)
 
 
@@ -418,7 +748,7 @@ def _function_result(
             for account in result["accounts"]
         ) or "Счета с такой валютой не найдены."
         session_state["last_intent"] = "balance"
-        return rendered, ["Остатки получены из текущего состояния демобанка."], None
+        return rendered, ["Остатки получены из текущего состояния банковского кабинета."], None
 
     if tool == "forecast":
         result = get_forecast(arguments.get("days"))
@@ -426,16 +756,23 @@ def _function_result(
         scheduled = "\n".join(
             f"• {item['date']} — {item['name']}: {_format_money_minor(item['amount_minor'], item['currency'])}"
             for item in result["scheduled"]
-        ) or "Известных плановых списаний на этот период нет."
+        ) or (
+            "В списке обязательных платежей на этот период нет совпадений."
+            if result["obligations_configured"]
+            else "Список обязательных платежей на этот месяц пуст; прогноз неполный."
+        )
         reply = (
             f"Прогноз с {result['from']} по {result['to']}.\n"
             f"Текущий остаток: {_format_money_minor(result['account']['balance_minor'], result['account']['currency'])}.\n"
             f"Плановые списания: {_format_money_minor(result['scheduled_total_minor'], result['account']['currency'])}.\n"
             f"Остаток после них: {_format_money_minor(result['projected_balance_minor'], result['account']['currency'])}.\n"
             f"{scheduled}\n"
-            "Учтены только известные плановые списания; поступления и другие операции не прогнозируются."
+            "Учтены только внесённые обязательные платежи; поступления и другие операции не прогнозируются."
         )
-        return reply, ["Прогноз рассчитан по текущему остатку и известным регулярным списаниям."], None
+        steps = ["Прогноз рассчитан по текущему остатку и внесённым обязательным платежам."]
+        if not result["obligations_configured"]:
+            steps.append("Список обязательных платежей не настроен; расчёт неполный, расходы не выдумывались.")
+        return reply, steps, None
 
     if tool == "scenario_forecast":
         result = analyze_cashflow_forecast(
@@ -550,7 +887,7 @@ def _function_result(
             listed_items.append(ListedBankItem(
                 "operation", item, item["currency"], item["account_reference"],
             ))
-        rendered = "Операции в демовыписке:\n" + "\n".join(rows)
+        rendered = "Операции в выписке:\n" + "\n".join(rows)
     else:
         totals = result["totals"]
         rendered = "\n".join(
@@ -592,11 +929,11 @@ def _expense_reply(bank: dict, categories: list[str]) -> list[str]:
     for name, total, count in _expense_rows(bank, categories):
         if count:
             replies.append(
-                f"Расходы «{name}» по демовыписке — {format_amount(total)} "
+                f"Расходы «{name}» по выписке — {format_amount(total)} "
                 f"({count} {_operations_word(count)})."
             )
         else:
-            replies.append(f"В демовыписке нет списаний в категории «{name}».")
+            replies.append(f"В выписке нет списаний в категории «{name}».")
     return replies
 
 
@@ -608,10 +945,10 @@ def _expense_breakdown(bank: dict) -> str:
     groups = result["groups"].get("BYN", [])
     rows = [(item["name"], item["amount_minor"], item["count"]) for item in groups]
     if not rows:
-        return "В демовыписке нет списаний по категориям расходов."
+        return "В выписке нет списаний по категориям расходов."
     parts = [f"{name} — {format_amount(total)}" for name, total, _ in rows]
     total = result["totals"].get("BYN", {}).get("outgoing_minor", 0)
-    return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
+    return f"Расходы по выписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
 def _statement_reply(bank: dict) -> str:
@@ -622,7 +959,7 @@ def _statement_reply(bank: dict) -> str:
         lines.append(
             f"{shown_date} · {item['name']} · {item['purpose']} · {sign}{format_amount(item['amount_minor'])}"
         )
-    return "Операции в демовыписке:\n" + "\n".join(lines)
+    return "Операции в выписке:\n" + "\n".join(lines)
 
 
 CAPABILITIES_QUERY = re.compile(
@@ -636,10 +973,28 @@ def reply_to(
 ) -> tuple[str, list[str], dict | None]:
     tool_args = tool_args or {}
     query = message.casefold()
+    resolved_clarification = False
+    if tool == "clarify" and tool_args.get("focus") == "operation_or_document":
+        if re.search(r"статус\w*|на\s+подпис\w*|исполнен\w*|отмен[её]н\w*|черновик\w*", query) and re.search(
+            r"плат[её]ж|поручен\w*|документ\w*", query
+        ):
+            tool = "payment_status"
+            resolved_clarification = True
+        elif re.search(r"выписк\w*|операци\w*|транзакц\w*", query):
+            tool = "statement"
+            resolved_clarification = True
+    if resolved_clarification:
+        data = read_account_data(
+            query, tool, listed_items=listed_items, operation_state=operation_state,
+            direction_hint=tool_args.get("direction"),
+        )
+        if data:
+            reply, steps = data
+            return reply, steps, None
     if CAPABILITIES_QUERY.fullmatch(query):
         return (
             "Я могу показать остатки и выписку, найти операцию, посчитать расходы или сравнить месяцы. "
-            "Могу подготовить демоплатёж для подтверждения по СМС и помочь найти раздел кабинета. "
+            "Могу подготовить платёжное поручение для подтверждения по СМС и помочь найти раздел кабинета. "
             "Принимаю текст, голос и фото счёта. Попробуйте «Покажи сводку за ноябрь 2026» "
             "или «Повтори последний платёж Кварталу».",
             [], None,
@@ -653,7 +1008,7 @@ def reply_to(
             "purpose": "Какое назначение платежа нужно проверить?",
             "operation_or_document": "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?",
             "task": (
-                "Я помогаю со счетами, выпиской и платёжными поручениями демобанка. "
+                "Я помогаю со счетами, выпиской и платёжными поручениями в кабинете СберБизнес Беларусь. "
                 "Например: «Какие траты за декабрь?», «Какой остаток на счёте?» или "
                 "«Покажи поступления за прошлый месяц»."
             ),
@@ -736,7 +1091,7 @@ def reply_to(
         bank = get_bank_state()
         return (
             _statement_reply(bank),
-            ["Прочитана демовыписка (GET /api/bank): все операции с датой, суммой и назначением."],
+            ["Прочитана выписка (GET /api/bank): все операции с датой, суммой и назначением."],
             None,
         )
     asks_balance = any(word in query for word in ("баланс", "остаток", "денег на", "доступн"))
@@ -764,18 +1119,18 @@ def reply_to(
     bank = get_bank_state()
     if asks_balance:
         replies.append(f"На расчётном счёте доступно {format_amount(bank['account']['balance_minor'])}.")
-        steps.append("Получен доступный остаток расчётного счёта из демобанка (GET /api/bank).")
+        steps.append("Получен доступный остаток расчётного счёта (GET /api/bank).")
     if asks_expenses:
         if categories:
             replies.extend(_expense_reply(bank, categories))
             steps.append(
-                "Просмотрена демовыписка (GET /api/bank) и просуммированы списания "
+                "Просмотрена выписка (GET /api/bank) и просуммированы списания "
                 "по назначению платежа."
             )
         else:
             replies.append(_expense_breakdown(bank))
             steps.append(
-                "Просмотрена демовыписка (GET /api/bank) и просуммированы все списания "
+                "Просмотрена выписка (GET /api/bank) и просуммированы все списания "
                 "по категориям расходов."
             )
     if not replies:
@@ -790,7 +1145,7 @@ def reply_to(
             "purpose": "Какое назначение платежа нужно проверить?",
             "operation_or_document": "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?",
             "task": (
-                "Я помогаю со счетами, выпиской и платёжными поручениями демобанка. "
+                "Я помогаю со счетами, выпиской и платёжными поручениями в кабинете СберБизнес Беларусь. "
                 "Например: «Какие траты за декабрь?», «Какой остаток на счёте?» или "
                 "«Покажи поступления за прошлый месяц»."
             ),
@@ -813,6 +1168,12 @@ def banking_turn(
     clear_tool_call()
     listed_items = listed_items if listed_items is not None else []
     session_state = session_state or {}
+    universal = _universal_agent_turn(message, history, session_state)
+    if universal is not None:
+        reply, steps, pending_action = universal
+        if pending_action:
+            LAST_PENDING_ACTION.set(pending_action)
+        return reply, steps, None, None
     query = message.casefold()
     if CAPABILITIES_QUERY.fullmatch(query):
         reply, steps, payment = reply_to(message)
@@ -824,7 +1185,7 @@ def banking_turn(
         reply, steps, payment = reply_to(message, listed_items=listed_items, operation_state=operation_state)
         return reply, steps, payment, None
     arguments: dict = {}
-    tool = choose_bank_tool(
+    tool = None if MODEL_STATUS.get() == "unavailable" else choose_bank_tool(
         message, context_tool, arguments=arguments, history=history, session_state=session_state,
     )
     scenario_query = bool(re.search(

@@ -98,7 +98,11 @@ def _validate_funds(balance: int, amount: int, reserve: int) -> None:
                                 f"Нужно сохранить резерв {format_amount(reserve)}.")
 
 
-def prepare_payroll(period: str, reserve_for_obligations: bool = True) -> dict:
+def prepare_payroll(
+    period: str,
+    reserve_for_obligations: bool = True,
+    employee_ids: list[str] | None = None,
+) -> dict:
     if not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", period) or period > _bank_date()[:7]:
         raise PaymentError(422, "Укажите прошедший или текущий месяц зарплаты.")
     with LOCK:
@@ -106,15 +110,21 @@ def prepare_payroll(period: str, reserve_for_obligations: bool = True) -> dict:
         bank = _session_bank()
         if period in bank.payroll_history:
             raise PaymentError(409, f"Реестр за {period} уже выплачен. Проверьте историю в разделе «Зарплата».")
+        selected_ids = set(employee_ids) if employee_ids is not None else None
+        if selected_ids is not None:
+            known_ids = {row["id"] for row in bank.payroll["employees"]}
+            if not selected_ids or not selected_ids.issubset(known_ids):
+                raise PaymentError(422, "Выберите одного или нескольких сотрудников из реестра.")
         lines = tuple(
             PayrollLine(row["name"], row["payout_account"], row["amount_minor"])
-            for row in bank.payroll["employees"] if row.get("included", True)
+            for row in bank.payroll["employees"]
+            if row.get("included", True) and (selected_ids is None or row["id"] in selected_ids)
         )
         if (not lines or len({row.payout_account for row in lines}) != len(lines)
                 or any(row.amount_minor <= 0
                        or not re.fullmatch(r"(?:•• \d{4}|DEMO-BYN-\d{4})", row.payout_account)
                        for row in lines)):
-            raise PaymentError(422, "Проверьте суммы и демореквизиты всех сотрудников в реестре.")
+            raise PaymentError(422, "Проверьте суммы и реквизиты всех сотрудников в реестре.")
         now = datetime.now(timezone.utc)
         balance = bank.account["balance_minor"]
         total = sum(row.amount_minor for row in lines)

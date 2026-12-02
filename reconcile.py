@@ -80,7 +80,7 @@ def _search(bank: dict, query: str, clarification: str) -> list[Evidence]:
                 return False
         return True
 
-    # Поручения в текущем демобанке относятся только к основному счёту BYN.
+    # Поручения в текущем банковском состоянии относятся только к основному счёту BYN.
     debits = [item for item in bank["operations"] if item["amount_minor"] < 0]
     grouped = {item["payment_id"]: item for item in debits if item.get("payment_id")}
     documents = [item for item in bank["payments"] if matches(item)]
@@ -140,7 +140,7 @@ def reconcile_payment(query: str, clarification: str = "") -> tuple[str, list[st
         steps.append("Списание сопоставлено с поручением по внутреннему идентификатору.")
     record("assistant.reconcile", result=verified)
     summaries = {
-        "settled": "Да, в выписке есть списание по этому платежу. Данные о зачислении у получателя в демобанке отсутствуют.",
+        "settled": "Да, в выписке есть списание по этому платежу. Данные о зачислении у получателя отсутствуют.",
         "awaiting": "Поручение ещё на подписи. Связанного списания в выписке нет.",
         "draft": "Поручение сохранено как черновик. Связанного списания в выписке нет.",
         "cancelled": "Поручение отменено. Связанного списания в выписке нет.",

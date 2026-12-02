@@ -1,4 +1,4 @@
-"""Расчёты и изменения для продуктов демобанка."""
+"""Расчёты и изменения для банковских продуктов."""
 
 from calendar import monthrange
 from dataclasses import dataclass
@@ -62,9 +62,9 @@ def _movement(account: dict, delta: int, reserve: int = 0) -> AccountMovement:
 
 def exchange(bank: DemoBank, order: ProductOrder, reserve: int) -> ProductPlan:
     if order.direction not in ("buy", "sell") or order.target not in ("EUR", "RUB"):
-        raise PaymentError(422, "Выберите покупку или продажу EUR либо RUB. Для USD в демо нет счёта.")
+        raise PaymentError(422, "Выберите покупку или продажу EUR либо RUB. Счёт в USD не подключён.")
     foreign = _find(bank.other_accounts, "currency", order.target, "Валютный счёт")
-    rate = _find(DEMO_RATES, "currency", order.target, "Демокурс")
+    rate = _find(DEMO_RATES, "currency", order.target, "Курс")
     buying = order.direction == "buy"
     quote = rate["sell" if buying else "buy"]
     byn = _round_minor(Decimal(order.amount_minor) * Decimal(quote.replace(",", ".")) / rate["units"])
@@ -74,7 +74,7 @@ def exchange(bank: DemoBank, order: ProductOrder, reserve: int) -> ProductPlan:
     foreign_movement = _movement(foreign, order.amount_minor if buying else -order.amount_minor)
     return ProductPlan(
         "Покупка валюты" if buying else "Продажа валюты",
-        (f"Демокурс {quote} BYN за {rate['units']} {order.target}", "Комиссия 0,00 BYN"),
+        (f"Условный курс {quote} BYN за {rate['units']} {order.target}", "Комиссия 0,00 BYN"),
         (primary, foreign_movement), reserve_minor=reserve if buying else 0,
     )
 
@@ -101,7 +101,7 @@ def loan_repayment(bank: DemoBank, order: ProductOrder, reserve: int) -> Product
     return ProductPlan(
         "Досрочное погашение основного долга",
         (f"{loan['product']} · {loan['id']}", f"Основной долг после выплаты {_money(remaining)}",
-         "В демосценарии начисленные проценты и график при частичном погашении не пересчитываются."),
+         "При частичном погашении начисленные проценты и график не пересчитываются."),
         (_movement(bank.account, -order.amount_minor, reserve),), updates, reserve,
     )
 
@@ -109,7 +109,7 @@ def loan_repayment(bank: DemoBank, order: ProductOrder, reserve: int) -> Product
 def deposit_opening(bank: DemoBank, order: ProductOrder, reserve: int, today: date) -> ProductPlan:
     offer = _find(DEPOSIT_OFFERS, "id", order.target, "Депозитное предложение")
     if order.target not in ("stable", "savings"):
-        raise PaymentError(422, "Для открытия в демо выберите «Стабильный» или «Накопительный».")
+        raise PaymentError(422, "Выберите программу «Стабильный» или «Накопительный».")
     minimum = int(offer["min_amount"].removeprefix("от ").removesuffix(" BYN").replace(" ", "")) * 100
     if order.amount_minor < minimum:
         raise PaymentError(422, f"Минимальная сумма по предложению {_money(minimum)}.")

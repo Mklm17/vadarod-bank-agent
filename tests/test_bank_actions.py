@@ -40,7 +40,7 @@ class PayrollActionsTests(unittest.TestCase):
         self.assertEqual(self.baseline, self.snapshot())
         yes = self.client.post("/api/chat", json={"conversation_id": conversation_id, "message": "Подтверждаю"})
         self.assertEqual(yes.status_code, 200)
-        self.assertIn("Получите демокод", yes.json()["reply"])
+        self.assertIn("Получите код из СМС", yes.json()["reply"])
         cancelled = self.client.post("/api/chat", json={"conversation_id": conversation_id, "message": "Нет"}).json()
         self.assertEqual(cancelled["cancelled_action_id"], answer["pending_action"]["id"])
         self.assertEqual(self.action(cancelled["cancelled_action_id"], "sms").status_code, 404)

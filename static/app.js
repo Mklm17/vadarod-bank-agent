@@ -566,7 +566,7 @@ async function confirmWithCode() {
     }
     delete smsInbox[smsState.paymentId];
     await loadBank();
-    if (smsState === requestState) showPayment(result, "Демоплатёж проведён по коду из СМС.", requestState.revision);
+    if (smsState === requestState) showPayment(result, "Платёж проведён по коду из СМС.", requestState.revision);
   } catch {
     if (smsState !== requestState) return;
     smsStatus.textContent = "Не удалось получить ответ банка. Повторите попытку.";
@@ -630,7 +630,7 @@ async function updatePayment(id, action, revision) {
     const notices = {
       repeat: "Черновик готов. Проверьте сумму и реквизиты перед подтверждением.",
       submit: "Поручение на подписи. Для проведения введите код из СМС.",
-      cancel: "Демоплатёж отменён.",
+      cancel: "Платёж отменён.",
     };
     showPayment(payment, notices[action]);
   } catch {
@@ -722,7 +722,7 @@ async function loadFailureMode() {
     const result = await response.json();
     failureMode.checked = result.enabled;
     failureStatus.textContent = result.enabled
-      ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
+      ? "Режим сбоя включён: API отвечает ошибкой 500."
       : "";
   } catch {
     failureStatus.textContent = "Не удалось получить состояние режима сбоя.";
@@ -742,7 +742,7 @@ async function setDemoFailureMode(enabled) {
   }
   failureMode.checked = result.enabled;
   failureStatus.textContent = result.enabled
-    ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
+    ? "Режим сбоя включён: API отвечает ошибкой 500."
     : "Режим сбоя выключен.";
   return result.enabled;
 }
@@ -939,7 +939,7 @@ function employeeFields(employee = {}) {
       textInput("position", "Должность", employee.position ?? ""),
       textInput("department", "Подразделение", employee.department ?? ""),
       textInput("hire_date", "Дата приёма", employee.hire_date ?? "", { type: "date" }),
-      textInput("payout_account", "Демо-счёт сотрудника", employee.payout_account ?? "", {
+      textInput("payout_account", "Счёт сотрудника", employee.payout_account ?? "", {
         pattern: "DEMO-BYN-[0-9]{4,12}", placeholder: "DEMO-BYN-1234",
       }),
       selectInput("pay_type", "Схема оплаты", payTypes.map((type) => [type, type]), employee.pay_type ?? payTypes[0]),
@@ -1075,13 +1075,13 @@ function openDeposit(offer) {
 
 document.querySelector("#counterparty-add").addEventListener("click", () => {
   openAction("Добавить контрагента", "Добавить в справочник", [
-    actionFieldset("Реквизиты DEMO", [
+    actionFieldset("Реквизиты организации", [
       textInput("name", "Наименование", ""),
       textInput("unp", "УНП", "", { pattern: "DEMO-UNP-[0-9]{3,9}", placeholder: "DEMO-UNP-123" }),
       textInput("reference", "Расчётный счёт", "", { pattern: "DEMO-BYN-[0-9]{4,12}", placeholder: "DEMO-BYN-1234" }),
       textInput("bic", "БИК", "DEMO-BIC", { pattern: "DEMO-[A-Z0-9]{3,12}" }),
       textInput("category", "Категория", "Поставщики"),
-      textInput("contact", "Контактное лицо", "Контактное лицо DEMO"),
+      textInput("contact", "Контактное лицо", ""),
     ]),
   ], async (form) => {
     await postJson("/api/counterparties", Object.fromEntries(form.entries()));
@@ -1108,7 +1108,7 @@ function renderOrganization() {
   const list = rows.map(([label, value]) => dataRow(label, value));
   document.querySelector("#organization-details").replaceChildren(...list);
   document.querySelector("#profile-details").replaceChildren(
-    dataRow(organization.name, `УНП ${organization.unp} · ${organization.director}`, "", "Деморежим"),
+    dataRow(organization.name, `УНП ${organization.unp} · ${organization.director}`, "", "Синтетические данные"),
   );
 }
 
@@ -1406,7 +1406,7 @@ function showAccountDetails() {
   const { account } = bankState;
   showDetails("Реквизиты счёта", [
     ["Владелец", account.owner],
-    ["Демо-счёт", account.reference],
+    ["Расчётный счёт", account.reference],
     ["Валюта", account.currency],
   ]);
 }
@@ -1427,7 +1427,7 @@ document.querySelector("#counterparty-search").addEventListener("submit", (event
   const found = bankState.counterparties.filter((item) =>
     item.name.toLocaleLowerCase("ru").includes(query) || item.unp.toLocaleLowerCase("ru") === query
   );
-  label.textContent = found.length ? "Найдено: " + found.length : "В демосправочнике совпадений нет.";
+  label.textContent = found.length ? "Найдено: " + found.length : "Совпадений в справочнике нет.";
   if (found.length) showDetails("Контрагенты", found.map((item) => [item.name, item.unp + " · " + item.reference]));
 });
 
@@ -1483,7 +1483,7 @@ async function loadAudit() {
       if (details.length) item.append(element("small", "", details.join(" · ")));
       return item;
     }));
-    auditStatus.textContent = entries.length ? "Последние события этой демосессии." : "Событий пока нет.";
+    auditStatus.textContent = entries.length ? "Последние события этой сессии." : "Событий пока нет.";
   } catch {
     auditStatus.textContent = "Не удалось загрузить аудит-лог.";
   }
@@ -1537,7 +1537,7 @@ documentFile.addEventListener("change", async () => {
     documentUse.disabled = Boolean(currency && currency !== "BYN");
     documentReview.hidden = false;
     status.textContent = documentUse.disabled
-      ? "Счёт в " + currency + ". Демо поддерживает платёжные поручения в BYN."
+      ? "Счёт в " + currency + ". Платёжные поручения оформляются в BYN."
       : "Сверьте поля с фотографией и заполните пропуски.";
     documentRecipient.focus();
   } catch (error) {
@@ -1737,7 +1737,176 @@ async function postBankAction(path, body) {
   return result;
 }
 
+function appendUniversalAction(container, action) {
+  const card = element("div", "draft-preview");
+  card.dataset.bankActionId = action.id;
+  const list = element("ul", "");
+  for (const parameter of action.parameters) {
+    list.append(element("li", "", parameter.label + ": " + parameter.value));
+  }
+  card.append(element("strong", "", action.title), list);
+  for (const warning of action.warnings ?? []) {
+    card.append(element("p", "draft-warning", warning));
+  }
+  const notice = element("p", "chat-engine");
+  notice.setAttribute("role", "status");
+  const controls = element("div", "action-controls");
+  const send = element("button", "button secondary", "Получить код из СМС");
+  const confirm = element("button", "button primary", action.requires_sms ? "Подтвердить по СМС" : "Подтвердить");
+  const cancel = element("button", "button secondary", "Отменить");
+  send.type = confirm.type = cancel.type = "button";
+  send.hidden = !action.requires_sms;
+  controls.append(send, confirm, cancel);
+  const form = element("form", "action-controls");
+  const label = element("label", "", "Код из СМС ");
+  const code = element("input", "");
+  code.inputMode = "numeric";
+  code.pattern = "[0-9]{4}";
+  code.maxLength = 4;
+  code.required = true;
+  label.append(code);
+  form.append(label);
+  form.hidden = true;
+  card.append(controls, form, notice);
+
+  const buttons = [send, confirm, cancel];
+  const run = async (operation, body) => {
+    buttons.forEach((button) => { button.disabled = true; });
+    notice.textContent = "Проверяем…";
+    try {
+      return await postBankAction(encodeURIComponent(action.id) + "/" + operation, body);
+    } catch (error) {
+      notice.textContent = error.name === "TimeoutError"
+        ? "Сервер не ответил. Проверьте состояние операции."
+        : error.message;
+      return null;
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  };
+  send.addEventListener("click", async () => {
+    const result = await run("sms");
+    if (!result) return;
+    notice.textContent = "Код подтверждения " + result.code + ". Он действует " + result.expires_in + " с.";
+    form.hidden = false;
+    code.focus();
+  });
+  cancel.addEventListener("click", async () => {
+    const result = await run("cancel");
+    if (!result) return;
+    notice.textContent = "Действие отменено. Состояние банка не изменилось.";
+    form.hidden = controls.hidden = true;
+  });
+  const confirmAction = async () => {
+    if (action.requires_sms && !code.value) {
+      notice.textContent = "Сначала получите код из СМС.";
+      return;
+    }
+    const result = await run("confirm", action.requires_sms ? { code: code.value } : undefined);
+    if (!result) return;
+    notice.textContent = "Действие выполнено: " + action.title + ".";
+    form.hidden = controls.hidden = true;
+    if (result.bank_state) renderBank(result.bank_state);
+    else await loadBank();
+  };
+  confirm.addEventListener("click", confirmAction);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void confirmAction();
+  });
+  card.addEventListener("bank-action-cancelled", () => {
+    notice.textContent = "Действие отменено. Состояние банка не изменилось.";
+    form.hidden = controls.hidden = true;
+  });
+  container.append(card);
+}
+
+function appendForecastObligations(container, forecast) {
+  const card = element("div", "draft-preview");
+  const title = element("strong", "", "Обязательные платежи · " + forecast.month);
+  const list = element("ul", "");
+  const renderObligations = (items) => {
+    const rows = (items ?? []).map((item) => element(
+      "li", "",
+      item.date + " · " + item.name + " · " + formatAmount(item.amount_minor) + " " + item.currency,
+    ));
+    list.replaceChildren(...(rows.length ? rows : [element("li", "", "Платежи на этот месяц пока не добавлены.")]));
+  };
+  renderObligations(forecast.obligations);
+  const button = element("button", "button secondary", "Дополнить список обязательных платежей на этот месяц");
+  button.type = "button";
+  const form = element("form", "action-controls");
+  const name = element("input", "");
+  name.name = "name";
+  name.placeholder = "Название платежа";
+  name.maxLength = 100;
+  name.required = true;
+  const amount = element("input", "");
+  amount.name = "amount";
+  amount.type = "number";
+  amount.min = "0.01";
+  amount.step = "0.01";
+  amount.placeholder = "Сумма, BYN";
+  amount.required = true;
+  const dueDay = element("input", "");
+  dueDay.name = "due_day";
+  dueDay.type = "number";
+  dueDay.min = "1";
+  dueDay.max = "31";
+  dueDay.step = "1";
+  dueDay.placeholder = "День месяца";
+  dueDay.required = true;
+  const save = element("button", "button primary", "Добавить и пересчитать");
+  save.type = "submit";
+  const status = element("p", "chat-engine");
+  status.setAttribute("role", "status");
+  form.append(name, amount, dueDay, save);
+  form.hidden = true;
+  button.addEventListener("click", () => {
+    form.hidden = false;
+    name.focus();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    save.disabled = true;
+    status.textContent = "Сохраняем и пересчитываем…";
+    try {
+      const response = await apiFetch("/api/forecast/obligations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: name.value.trim(),
+          amount_minor: Math.round(Number(amount.value) * 100),
+          due_day: Number(dueDay.value),
+        }),
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        throw new Error(typeof detail.detail === "string" ? detail.detail : "Не удалось добавить платёж.");
+      }
+      const result = await response.json();
+      renderBank(result.bank_state);
+      renderObligations(result.forecast.scheduled);
+      title.textContent = "Обязательные платежи · " + result.forecast.obligations_month;
+      status.textContent = "Добавлено. Прогноз пересчитан: остаток после обязательных платежей "
+        + formatAmount(result.forecast.projected_balance_minor) + " " + result.forecast.account.currency + ".";
+      form.hidden = true;
+      form.reset();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  card.append(title, list, button, form, status);
+  container.append(card);
+}
+
 function appendAction(container, action) {
+  if (Array.isArray(action.parameters)) {
+    appendUniversalAction(container, action);
+    return;
+  }
   const card = element("div", "draft-preview");
   card.dataset.bankActionId = action.id;
   const list = element("ul", "");
@@ -1763,14 +1932,14 @@ function appendAction(container, action) {
   const notice = element("p", "chat-engine");
   notice.setAttribute("role", "status");
   const form = element("form", "action-controls");
-  const label = element("label", "", "Демокод подтверждения ");
+  const label = element("label", "", "Код подтверждения из СМС ");
   const code = element("input", "");
   code.inputMode = "numeric";
   code.pattern = "[0-9]{4}";
   code.maxLength = 4;
   code.required = true;
   label.append(code);
-  const send = element("button", "button secondary", "Получить демокод");
+  const send = element("button", "button secondary", "Получить код из СМС");
   const confirm = element("button", "button primary", payroll ? "Подтвердить выплату" : "Подтвердить действие");
   const cancel = element("button", "button secondary", "Отменить");
   const edit = element("button", "button secondary", "Изменить");
@@ -1802,7 +1971,7 @@ function appendAction(container, action) {
     }
   };
   send.addEventListener("click", () => run("sms", (result) => {
-    notice.textContent = "Демокод " + result.code + ". Он действует " + result.expires_in + " с.";
+    notice.textContent = "Код подтверждения " + result.code + ". Он действует " + result.expires_in + " с.";
     form.hidden = false;
     code.focus();
   }));
@@ -1836,8 +2005,8 @@ function appendAction(container, action) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     run("confirm", (result) => {
-      notice.textContent = payroll ? "Демовыплата проведена. Сотрудников: " + result.employee_count
-        + ". Сумма " + formatAmount(result.amount_minor) + currency + "." : "Готово. " + result.title + " выполнено в демобанке.";
+      notice.textContent = payroll ? "Зарплата перечислена. Сотрудников: " + result.employee_count
+        + ". Сумма " + formatAmount(result.amount_minor) + currency + "." : "Готово. " + result.title + " выполнено.";
       form.hidden = controls.hidden = true;
       notice.tabIndex = -1;
       notice.focus();
@@ -2045,6 +2214,7 @@ form.addEventListener("submit", async (event) => {
     const reply = addMessage("Помощник", result.reply, false, result.steps, result.trace);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
     if (result.pending_action) appendAction(reply, result.pending_action);
+    if (result.forecast) appendForecastObligations(reply, result.forecast);
     if (result.cancelled_action_id) {
       for (const card of messages.querySelectorAll("[data-bank-action-id]")) {
         if (card.dataset.bankActionId === result.cancelled_action_id) card.dispatchEvent(new Event("bank-action-cancelled"));
@@ -2054,7 +2224,7 @@ form.addEventListener("submit", async (event) => {
     void loadAudit();
     const modelLabels = {
       responded: "OpenRouter ответил",
-      local: "Обработано в демобанке",
+      local: "Обработано локально",
       unavailable: "OpenRouter недоступен · локальный ответ",
       not_configured: "OpenRouter не настроен · локальный ответ",
     };
@@ -2068,7 +2238,7 @@ form.addEventListener("submit", async (event) => {
     input.value = message;
     quickDemoQueue = [];
     status.textContent = error?.status === 500
-      ? "Сервис демобанка временно недоступен. Операция не выполнена; запрос оставлен в поле ввода. Повторите позже."
+      ? "Банковский сервис временно недоступен. Операция не выполнена; запрос оставлен в поле ввода. Повторите позже."
       : (error?.name === "TimeoutError"
         ? "Банк не ответил вовремя."
         : error instanceof Error && error.message !== "Failed to fetch"

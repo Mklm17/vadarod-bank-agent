@@ -31,7 +31,7 @@ def product_intent(query: str) -> ProductIntent | None:
             ("USD", r"\b(?:usd|доллар\w*)\b"),
         ) if re.search(pattern, query)]
         if len(currencies) != 1:
-            return ProductIntent(None, "Какую валюту купить или продать? В демо доступны EUR и RUB за BYN.")
+            return ProductIntent(None, "Какую валюту купить или продать? Доступны EUR и RUB за BYN.")
         if "обменяй" in query:
             return ProductIntent(None, "Укажите направление. Например, «Купи 500 EUR» или «Продай 500 EUR».")
         currency = currencies[0]
@@ -50,7 +50,7 @@ def product_intent(query: str) -> ProductIntent | None:
     if re.search(r"\b(?:открой|открыть|оформи)\b", query) and "депозит" in query:
         offers = [code for code, stem in (("stable", "стабильн"), ("savings", "накопительн")) if stem in query]
         if len(offers) != 1:
-            return ProductIntent(None, "Какой депозит открыть? В демо доступны «Стабильный» и «Накопительный».")
+            return ProductIntent(None, "Какой депозит открыть? Доступны программы «Стабильный» и «Накопительный».")
         amount = _byn_amount(query)
         if amount is None:
             return ProductIntent(None, "Какую сумму разместить? Укажите её в BYN.")
