@@ -13,6 +13,8 @@ const accountsList = document.querySelector("#bank-accounts");
 const currencyRates = document.querySelector("#currency-rates");
 const rateButtons = [...document.querySelectorAll("#open-rates, [data-open-rates]")];
 const paymentFilter = document.querySelector("#payment-filter");
+const paymentSearch = document.querySelector("#payment-search");
+const operationSummary = document.querySelector("#operation-summary");
 const newPaymentButtons = [...document.querySelectorAll("[data-new-payment]")];
 const newDocument = document.querySelector("#new-document");
 const documentForm = document.querySelector("#document-form");
@@ -54,6 +56,13 @@ const smsNotification = document.querySelector("#sms-notification");
 const smsNotificationCode = document.querySelector("#sms-notification-code");
 const smsBanner = document.querySelector("#sms-banner");
 const smsPhoneTime = document.querySelector("#sms-phone-time");
+const actionDialog = document.querySelector("#action-dialog");
+const actionForm = document.querySelector("#action-form");
+const actionFields = document.querySelector("#action-fields");
+const actionTitle = document.querySelector("#action-title");
+const actionSubmit = document.querySelector("#action-submit");
+const actionStatus = document.querySelector("#action-status");
+let actionHandler = null;
 
 function demoSession() {
   try {
@@ -75,6 +84,87 @@ function apiFetch(url, options = {}) {
   headers.set("X-Demo-Session", sessionId);
   return fetch(url, { ...options, headers });
 }
+
+async function postJson(url, body, method = "POST") {
+  const response = await apiFetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Операция не выполнена.");
+  return result;
+}
+
+function parseAmountMinor(value) {
+  const normalized = String(value).trim().replace(/\s/g, "").replace(",", ".");
+  if (!/^\d{1,9}(?:\.\d{1,2})?$/.test(normalized) || Number(normalized) <= 0) return null;
+  return Math.round(Number(normalized) * 100);
+}
+
+function amountInput(name, label, value = "", required = true) {
+  const wrapper = element("label", "", label);
+  const input = element("input");
+  input.name = name;
+  input.inputMode = "decimal";
+  input.placeholder = "0,00";
+  input.required = required;
+  input.value = value;
+  wrapper.append(input);
+  return wrapper;
+}
+
+function textInput(name, label, value = "", { required = true, pattern = "", placeholder = "", type = "text" } = {}) {
+  const wrapper = element("label", "", label);
+  const input = element("input");
+  input.type = type;
+  input.name = name;
+  input.value = value;
+  input.required = required;
+  input.maxLength = 120;
+  if (pattern) input.pattern = pattern;
+  if (placeholder) input.placeholder = placeholder;
+  wrapper.append(input);
+  return wrapper;
+}
+
+function selectInput(name, label, choices, value = "") {
+  const wrapper = element("label", "", label);
+  const select = element("select");
+  select.name = name;
+  for (const [optionValue, optionLabel] of choices) {
+    const option = element("option", "", optionLabel);
+    option.value = optionValue;
+    select.append(option);
+  }
+  select.value = value;
+  wrapper.append(select);
+  return wrapper;
+}
+
+function openAction(title, buttonText, fields, handler) {
+  actionTitle.textContent = title;
+  actionSubmit.textContent = buttonText;
+  actionFields.replaceChildren(...fields);
+  actionStatus.textContent = "";
+  actionHandler = handler;
+  actionDialog.showModal();
+}
+
+actionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!actionHandler || actionSubmit.disabled) return;
+  actionSubmit.disabled = true;
+  actionStatus.textContent = "Обрабатываем запрос…";
+  try {
+    await actionHandler(new FormData(actionForm));
+  } catch (error) {
+    actionStatus.textContent = error instanceof Error ? error.message : "Операция не выполнена.";
+  } finally {
+    actionSubmit.disabled = false;
+  }
+});
 let bankState;
 try {
   hideBalances.checked = localStorage.getItem("vadarod-hide-balances") === "yes";
@@ -141,7 +231,7 @@ function showDetails(title, fields) {
   if (!dialog.open) dialog.showModal();
 }
 
-function operationRow(operation, currency) {
+function operationRow(operation, currency, accountReference) {
   const incoming = operation.amount_minor > 0;
   const row = element("div", "ledger-row");
   const marker = element("span", incoming ? "row-icon incoming" : "row-icon");
@@ -153,15 +243,49 @@ function operationRow(operation, currency) {
   const amount = element("strong", incoming ? "row-amount incoming" : "row-amount", sign + formatAmount(operation.amount_minor) + " ");
   amount.append(element("small", "", currency));
   row.append(marker, name, date, amount);
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.setAttribute("aria-label", `${operation.name}: ${operation.purpose}, ${formatAmount(operation.amount_minor)} ${currency}`);
+  row.addEventListener("click", () => showOperation(operation, currency, accountReference));
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      showOperation(operation, currency, accountReference);
+    }
+  });
   return row;
 }
 
-function renderOperations(container, items, currency = bankState.account.currency) {
+function renderOperations(container, items, currency = bankState.account.currency, accountReference = bankState.account.reference) {
   if (!items.length) {
     container.replaceChildren(element("p", "empty-state", "По этому запросу операций нет."));
     return;
   }
-  container.replaceChildren(...items.map((item) => operationRow(item, currency)));
+  container.replaceChildren(...items.map((item) => operationRow(item, currency, accountReference)));
+}
+
+function showOperation(operation, currency, accountReference) {
+  resetSms();
+  smsPanel.hidden = true;
+  const incoming = operation.amount_minor > 0;
+  showDetails("Операция по счёту", [
+    ["Дата", formatDate(operation.date)],
+    ["Счёт", accountReference],
+    ["Контрагент", operation.name],
+    ["Назначение", operation.purpose],
+    ["Категория", operation.category],
+    ["Сумма", (incoming ? "+" : "−") + formatAmount(operation.amount_minor) + " " + currency],
+  ]);
+  if (!incoming) {
+    paymentAction.hidden = false;
+    paymentAction.textContent = "Повторить платёж";
+    paymentAction.classList.add("secondary");
+    paymentAction.classList.remove("primary");
+    paymentAction.onclick = () => {
+      dialog.close();
+      openPaymentForm({ name: operation.name, amountMinor: Math.abs(operation.amount_minor), purpose: operation.purpose });
+    };
+  }
 }
 
 function selectedStatementAccount() {
@@ -187,7 +311,17 @@ function filterOperations() {
   if (!bankState) return;
   const list = filteredOperations();
   exportStatement.disabled = !list.length;
-  renderOperations(document.querySelector("#all-operations"), list, selectedStatementAccount().currency);
+  const currency = selectedStatementAccount().currency;
+  const incoming = list.reduce((sum, item) => sum + Math.max(item.amount_minor, 0), 0);
+  const outgoing = list.reduce((sum, item) => sum + Math.max(-item.amount_minor, 0), 0);
+  const summary = element("div", "operation-totals");
+  summary.append(
+    dataRow("Поступило", `${list.filter((item) => item.amount_minor > 0).length} операций`, formatAmount(incoming) + " " + currency),
+    dataRow("Списано", `${list.filter((item) => item.amount_minor < 0).length} операций`, formatAmount(outgoing) + " " + currency),
+    dataRow("Итог", `Операций: ${list.length}`, (incoming >= outgoing ? "+" : "−") + formatAmount(Math.abs(incoming - outgoing)) + " " + currency),
+  );
+  operationSummary.replaceChildren(summary);
+  renderOperations(document.querySelector("#all-operations"), list, currency, selectedStatementAccount().reference);
 }
 
 function csvText(text) {
@@ -537,6 +671,10 @@ function renderBank(state) {
   for (const button of accountDetailButtons) button.disabled = false;
   for (const button of newPaymentButtons) button.disabled = false;
   for (const button of rateButtons) button.disabled = false;
+  for (const id of ["#overview-transfer", "#payments-transfer", "#rates-transfer", "#employee-add", "#payroll-submit", "#counterparty-add", "#copy-organization"]) {
+    const button = document.querySelector(id);
+    if (button) button.disabled = false;
+  }
   const previous = statementAccount.value;
   statementAccount.replaceChildren(...state.accounts.map((entry) => {
     const option = element("option", "", entry.currency + " · " + entry.reference);
@@ -553,7 +691,7 @@ function renderBank(state) {
   document.querySelector("#payment-note").textContent = pending
     ? "Ожидают подтверждения: " + pending
     : "Платёжные поручения";
-  renderOperations(document.querySelector("#recent-operations"), operations.slice(0, 3));
+  renderOperations(document.querySelector("#recent-operations"), operations.slice(0, 3), account.currency, account.reference);
   filterOperations();
   filterPayments();
   bankError.hidden = true;
@@ -616,7 +754,7 @@ failureMode.addEventListener("change", async () => {
 
 loadFailureMode();
 
-function dataRow(title, meta, value, badge) {
+function dataRow(title, meta, value, badge, actions) {
   const row = element("div", "data-row");
   const main = element("div", "data-main");
   main.append(element("strong", "", title));
@@ -624,7 +762,21 @@ function dataRow(title, meta, value, badge) {
   row.append(main);
   if (badge) row.append(element("span", "data-badge", badge));
   if (value) row.append(element("strong", "data-value", value));
+  if (actions) row.append(actions);
   return row;
+}
+
+function actionButton(label, handler, variant = "secondary") {
+  const button = element("button", "button " + variant, label);
+  button.type = "button";
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function actionGroup(...buttons) {
+  const group = element("span", "data-actions");
+  group.append(...buttons);
+  return group;
 }
 
 function renderPayroll() {
@@ -633,7 +785,7 @@ function renderPayroll() {
   const employees = payroll.employees ?? [];
   const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
   document.querySelector("#payroll-summary").replaceChildren(
-    dataRow(payroll.registry, "Сотрудников: " + employees.length + " · выплата 5-го числа", formatAmount(total) + " BYN", "Черновик"),
+    dataRow(payroll.registry, `Включено: ${included.length} из ${employees.length} · выплата 5-го числа`, formatAmount(total) + " BYN", payrollStatus),
   );
   document.querySelector("#payroll-history").replaceChildren(...(payroll.history ?? []).map((payout) =>
     dataRow("Зарплата за " + payout.period, "Сотрудников: " + payout.employee_count + " · " + formatDate(payout.date),
@@ -642,8 +794,10 @@ function renderPayroll() {
   document.querySelector("#employee-list").replaceChildren(...employees.map((employee) =>
     dataRow(
       employee.number + ". " + employee.name,
-      employee.position + " · " + employee.department + " · с " + formatDate(employee.hire_date) + " · счёт " + employee.payout_account,
+      `${employee.position} · ${employee.department} · ${employee.pay_type} · с ${formatDate(employee.hire_date)} · оклад ${formatAmount(employee.base_minor)} + премия ${formatAmount(employee.bonus_minor)} − удержания ${formatAmount(employee.deduction_minor)} BYN · ${employee.note} · ${employee.payout_account}`,
       formatAmount(employee.amount_minor) + " BYN",
+      employee.included ? "В реестре" : "Исключён",
+      actionGroup(actionButton("Изменить", () => editEmployee(employee))),
     )
   ));
   document.querySelector("#certificate-list").replaceChildren(...(payroll.certificates ?? []).map((certificate) =>
@@ -653,7 +807,7 @@ function renderPayroll() {
   if (!project) return;
   document.querySelector("#salary-project").replaceChildren(
     dataRow(payroll.salary_project, project.bank + " · день выплаты: " + project.payout_day, "", project.status),
-    dataRow("Сотрудники в проекте", project.note, String(project.employees)),
+    dataRow("Сотрудники в проекте", project.note, String(payroll.employees.length)),
   );
 }
 
@@ -667,6 +821,10 @@ function renderProducts() {
       card.holder + " · счёт " + card.reference + " · действует до " + card.expires,
       formatAmount(card.limit_minor) + " " + card.currency,
       card.status,
+      actionGroup(
+        actionButton(card.status === "Активна" ? "Заблокировать" : "Разблокировать", () => toggleCard(card)),
+        actionButton("Лимит", () => editCardLimit(card)),
+      ),
     )
   ));
   document.querySelector("#credit-list").replaceChildren(...(bankState.credits ?? []).map((credit) =>
@@ -675,6 +833,9 @@ function renderProducts() {
       credit.id + " · " + credit.rate + " · до " + formatDate(credit.maturity) + " · " + credit.purpose,
       formatAmount(credit.outstanding_minor) + " из " + formatAmount(credit.amount_minor) + " BYN",
       credit.status,
+      credit.status === "Действующий"
+        ? actionGroup(actionButton("Внести платёж", () => payCreditDialog(credit)))
+        : null,
     )
   ));
   document.querySelector("#credit-offers").replaceChildren(...(bankState.credit_offers ?? []).map((offer) =>
@@ -709,9 +870,191 @@ function renderPartners() {
       "УНП " + partner.unp + " · счёт " + partner.reference + " · " + partner.category + " · " + partner.contract,
       partner.contact + " · " + partner.phone,
       partner.status,
+      actionGroup(actionButton("Оплатить", () => openPaymentForm({ recipientUnp: partner.unp }))),
     )
   ));
 }
+
+function actionFieldset(title, fields) {
+  const fieldset = element("fieldset");
+  fieldset.append(element("legend", "", title), ...fields);
+  return fieldset;
+}
+
+function minorValue(form, name, allowZero = false) {
+  const value = String(form.get(name) ?? "").trim().replace(/\s/g, "").replace(",", ".");
+  const pattern = allowZero ? /^(?:0|[1-9]\d{0,8})(?:\.\d{1,2})?$/ : /^[1-9]\d{0,8}(?:\.\d{1,2})?$/;
+  return pattern.test(value) ? Math.round(Number(value) * 100) : null;
+}
+
+function checkboxField(name, label, checked) {
+  const wrapper = element("label", "settings-control", label);
+  const input = element("input");
+  input.type = "checkbox";
+  input.name = name;
+  input.checked = checked;
+  wrapper.prepend(input);
+  return wrapper;
+}
+
+function employeeFields(employee = {}) {
+  const payTypes = ["Оклад", "Оклад + премия", "Аванс + основная часть", "Почасовая", "Сдельная / проектная"];
+  return [
+    actionFieldset("Данные сотрудника", [
+      textInput("name", "ФИО", employee.name ?? ""),
+      textInput("position", "Должность", employee.position ?? ""),
+      textInput("department", "Подразделение", employee.department ?? ""),
+      textInput("hire_date", "Дата приёма", employee.hire_date ?? "", { type: "date" }),
+      textInput("payout_account", "Демо-счёт сотрудника", employee.payout_account ?? "", {
+        pattern: "DEMO-BYN-[0-9]{4,12}", placeholder: "DEMO-BYN-1234",
+      }),
+      selectInput("pay_type", "Схема оплаты", payTypes.map((type) => [type, type]), employee.pay_type ?? payTypes[0]),
+      textInput("note", "Пояснение к выплате", employee.note ?? "", { required: false }),
+    ]),
+    actionFieldset("Расчёт выплаты, BYN", [
+      amountInput("base", "Оклад / база", employee.base_minor === undefined ? "" : (employee.base_minor / 100).toFixed(2)),
+      amountInput("bonus", "Премия / надбавка", employee.bonus_minor === undefined ? "0,00" : (employee.bonus_minor / 100).toFixed(2)),
+      amountInput("deduction", "Удержания / налоги", employee.deduction_minor === undefined ? "0,00" : (employee.deduction_minor / 100).toFixed(2)),
+      ...(employee.id ? [checkboxField("included", "Включить в текущий реестр", employee.included)] : []),
+    ]),
+  ];
+}
+
+function editEmployee(employee) {
+  openAction("Изменить сотрудника · " + employee.name, "Сохранить изменения", employeeFields(employee), async (form) => {
+    const base_minor = minorValue(form, "base");
+    const bonus_minor = minorValue(form, "bonus", true);
+    const deduction_minor = minorValue(form, "deduction", true);
+    if (base_minor === null || bonus_minor === null || deduction_minor === null || deduction_minor > base_minor + bonus_minor) {
+      throw new Error("Проверьте оклад, премию и удержания.");
+    }
+    await postJson("/api/payroll/employees/" + encodeURIComponent(employee.id), {
+      base_minor, bonus_minor, deduction_minor,
+      pay_type: form.get("pay_type"), note: form.get("note"),
+      included: actionForm.elements.included.checked,
+    }, "PATCH");
+    actionDialog.close();
+    await loadBank();
+  });
+}
+
+document.querySelector("#employee-add").addEventListener("click", () => {
+  const fields = employeeFields();
+  openAction("Добавить сотрудника", "Добавить сотрудника", fields, async (form) => {
+    const base_minor = minorValue(form, "base");
+    const bonus_minor = minorValue(form, "bonus", true);
+    const deduction_minor = minorValue(form, "deduction", true);
+    if (base_minor === null || bonus_minor === null || deduction_minor === null || deduction_minor >= base_minor + bonus_minor) {
+      throw new Error("Итоговая сумма выплаты должна быть положительной.");
+    }
+    const hire_date = form.get("hire_date");
+    if (!hire_date) throw new Error("Укажите дату приёма.");
+    await postJson("/api/payroll/employees", {
+      name: form.get("name"), position: form.get("position"), department: form.get("department"),
+      hire_date, payout_account: form.get("payout_account"), pay_type: form.get("pay_type"),
+      base_minor, bonus_minor, deduction_minor, note: form.get("note"), included: true,
+    });
+    actionDialog.close();
+    await loadBank();
+  });
+});
+
+document.querySelector("#payroll-submit").addEventListener("click", async () => {
+  const button = document.querySelector("#payroll-submit");
+  button.disabled = true;
+  try {
+    const payment = await postJson("/api/payroll/registry/submit", {});
+    await loadBank();
+    showPayment(payment, "Зарплатный реестр отправлен на подпись. Для выплаты подтвердите поручение по СМС.");
+  } catch (error) {
+    document.querySelector("#bank-error").hidden = false;
+    document.querySelector("#bank-error span").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    if (bankState) renderPayroll();
+  }
+});
+
+for (const button of document.querySelectorAll("[data-certificate-kind]")) {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await postJson("/api/payroll/certificates", { kind: button.dataset.certificateKind });
+      await loadBank();
+    } catch (error) {
+      document.querySelector("#bank-error").hidden = false;
+      document.querySelector("#bank-error span").textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+async function toggleCard(card) {
+  try {
+    await postJson("/api/cards/" + encodeURIComponent(card.id) + "/toggle", {});
+    await loadBank();
+  } catch (error) {
+    document.querySelector("#bank-error").hidden = false;
+    document.querySelector("#bank-error span").textContent = error.message;
+  }
+}
+
+function editCardLimit(card) {
+  openAction("Лимит карты " + card.number, "Сохранить лимит", [
+    amountInput("limit", "Лимит, " + card.currency, (card.limit_minor / 100).toFixed(2)),
+  ], async (form) => {
+    const limit_minor = minorValue(form, "limit", true);
+    if (limit_minor === null) throw new Error("Введите лимит от 0 BYN.");
+    await postJson("/api/cards/" + encodeURIComponent(card.id) + "/limit", { limit_minor }, "PATCH");
+    actionDialog.close();
+    await loadBank();
+  });
+}
+
+function payCreditDialog(credit) {
+  const planned = Math.min(credit.next_payment_minor, credit.outstanding_minor);
+  openAction("Платёж по кредиту · " + credit.id, "Внести платёж", [
+    element("p", "details-status", `Остаток ${formatAmount(credit.outstanding_minor)} BYN. Плановый платёж ${formatAmount(planned)} BYN.`),
+    amountInput("amount", "Сумма платежа, BYN", (planned / 100).toFixed(2)),
+  ], async (form) => {
+    const amount_minor = minorValue(form, "amount");
+    if (amount_minor === null) throw new Error("Укажите положительную сумму.");
+    await postJson("/api/credits/" + encodeURIComponent(credit.id) + "/pay", { amount_minor });
+    actionDialog.close();
+    await loadBank();
+  });
+}
+
+function openDeposit(offer) {
+  openAction("Открыть депозит " + offer.title, "Оформить депозит", [
+    element("p", "details-status", `${offer.min_amount} · ${offer.rate} · ${offer.term}`),
+    amountInput("amount", "Сумма, BYN"),
+  ], async (form) => {
+    const amount_minor = minorValue(form, "amount");
+    if (amount_minor === null) throw new Error("Укажите сумму в BYN.");
+    await postJson("/api/deposits", { offer_id: offer.id, amount_minor });
+    actionDialog.close();
+    await loadBank();
+  });
+}
+
+document.querySelector("#counterparty-add").addEventListener("click", () => {
+  openAction("Добавить контрагента", "Добавить в справочник", [
+    actionFieldset("Реквизиты DEMO", [
+      textInput("name", "Наименование", ""),
+      textInput("unp", "УНП", "", { pattern: "DEMO-UNP-[0-9]{3,9}", placeholder: "DEMO-UNP-123" }),
+      textInput("reference", "Расчётный счёт", "", { pattern: "DEMO-BYN-[0-9]{4,12}", placeholder: "DEMO-BYN-1234" }),
+      textInput("bic", "БИК", "DEMO-BIC", { pattern: "DEMO-[A-Z0-9]{3,12}" }),
+      textInput("category", "Категория", "Поставщики"),
+      textInput("contact", "Контактное лицо", "Контактное лицо DEMO"),
+    ]),
+  ], async (form) => {
+    await postJson("/api/counterparties", Object.fromEntries(form.entries()));
+    actionDialog.close();
+    await loadBank();
+  });
+});
 
 function renderOrganization() {
   const organization = bankState.organization;
@@ -730,8 +1073,30 @@ function renderOrganization() {
   ];
   const list = rows.map(([label, value]) => dataRow(label, value));
   document.querySelector("#organization-details").replaceChildren(...list);
-  document.querySelector("#profile-details").replaceChildren(...list.map((row) => row.cloneNode(true)));
+  document.querySelector("#profile-details").replaceChildren(
+    dataRow(organization.name, `УНП ${organization.unp} · ${organization.director}`, "", "Деморежим"),
+  );
 }
+
+document.querySelector("#copy-organization").addEventListener("click", async () => {
+  if (!bankState) return;
+  const organization = bankState.organization;
+  const text = [
+    organization.name, `УНП: ${organization.unp}`, organization.registration,
+    organization.address, `Руководитель: ${organization.director}`,
+    `Главный бухгалтер: ${organization.accountant}`, `Телефон: ${organization.phone}`,
+    `Электронная почта: ${organization.email}`, `Деятельность: ${organization.activity}`,
+    `Расчётный счёт: ${bankState.account.reference} · ${bankState.account.currency}`,
+  ].join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    document.querySelector("#copy-organization").textContent = "Скопировано";
+    setTimeout(() => { document.querySelector("#copy-organization").textContent = "Скопировать реквизиты"; }, 1800);
+  } catch {
+    document.querySelector("#bank-error").hidden = false;
+    document.querySelector("#bank-error span").textContent = "Не удалось скопировать реквизиты. Проверьте разрешение буфера обмена.";
+  }
+});
 
 function renderAccounts() {
   if (!bankState) return;
@@ -770,11 +1135,90 @@ function showRates() {
 }
 
 for (const button of rateButtons) button.addEventListener("click", showRates);
+document.querySelector("#rates-transfer").addEventListener("click", () => {
+  currencyRates.close();
+  openTransfer();
+});
+
+function transferQuote(amountMinor, fromCurrency, toCurrency) {
+  if (fromCurrency === toCurrency) return { received: amountMinor, rate: "1:1" };
+  const rateFor = (currency, side) => {
+    if (currency === "BYN") return 1;
+    const item = bankState.currency_rates.find((rate) => rate.currency === currency);
+    if (!item) throw new Error("Для выбранной валюты нет курса.");
+    return Number(item[side].replace(",", ".")) / item.units;
+  };
+  const bynMinor = fromCurrency === "BYN"
+    ? amountMinor
+    : amountMinor * rateFor(fromCurrency, "buy");
+  const received = Math.round(toCurrency === "BYN" ? bynMinor : bynMinor / rateFor(toCurrency, "sell"));
+  const rate = new Intl.NumberFormat("ru-BY", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  return { received, rate: `1 ${fromCurrency} = ${rate.format(received / amountMinor)} ${toCurrency}` };
+}
+
+function openTransfer() {
+  if (!bankState) return;
+  const options = bankState.accounts.map((account) => [
+    account.reference, `${account.label} · ${account.reference} · ${account.currency}`,
+  ]);
+  const from = selectInput("from_reference", "Счёт списания", options, bankState.account.reference);
+  const to = selectInput("to_reference", "Счёт зачисления", options, bankState.accounts[1]?.reference ?? "");
+  const amount = amountInput("amount", "Сумма списания", "");
+  const preview = element("p", "details-status");
+  preview.setAttribute("aria-live", "polite");
+  const updatePreview = () => {
+    const source = bankState.accounts.find((account) => account.reference === from.querySelector("select").value);
+    const destination = bankState.accounts.find((account) => account.reference === to.querySelector("select").value);
+    const value = parseAmountMinor(amount.querySelector("input").value);
+    if (!source || !destination || source.reference === destination.reference) {
+      preview.textContent = "Выберите разные счета.";
+      actionSubmit.disabled = true;
+      return;
+    }
+    if (value === null) {
+      preview.textContent = "Введите сумму для предварительного расчёта.";
+      actionSubmit.disabled = false;
+      return;
+    }
+    try {
+      const quote = transferQuote(value, source.currency, destination.currency);
+      preview.textContent = `К зачислению: ${formatAmount(quote.received)} ${destination.currency} · ${quote.rate}`;
+      actionSubmit.disabled = false;
+    } catch (error) {
+      preview.textContent = error.message;
+      actionSubmit.disabled = true;
+    }
+  };
+  openAction("Перевод между своими счетами", "Выполнить перевод", [from, to, amount, preview], async (form) => {
+    const amount_minor = parseAmountMinor(form.get("amount"));
+    if (amount_minor === null) throw new Error("Укажите положительную сумму.");
+    const result = await postJson("/api/transfers", {
+      from_reference: form.get("from_reference"),
+      to_reference: form.get("to_reference"),
+      amount_minor,
+    });
+    actionDialog.close();
+    await loadBank();
+    showDetails("Перевод выполнен", [
+      ["Списано", formatAmount(result.amount_minor) + " " + bankState.accounts.find((item) => item.reference === result.from_reference).currency],
+      ["Зачислено", formatAmount(result.received_minor) + " " + bankState.accounts.find((item) => item.reference === result.to_reference).currency],
+      ["Курс", result.rate],
+      ["Номер операции", result.transfer_id],
+    ]);
+  });
+  from.querySelector("select").addEventListener("change", updatePreview);
+  to.querySelector("select").addEventListener("change", updatePreview);
+  amount.querySelector("input").addEventListener("input", updatePreview);
+  updatePreview();
+}
 
 function filterPayments() {
   if (!bankState) return;
+  const query = paymentSearch.value.trim().toLocaleLowerCase("ru");
   const payments = bankState.payments.filter((payment) =>
-    paymentFilter.value === "all" || payment.status === paymentFilter.value
+    (paymentFilter.value === "all" || payment.status === paymentFilter.value) &&
+    [payment.name, payment.id, payment.purpose, payment.reference, payment.unp]
+      .some((value) => String(value ?? "").toLocaleLowerCase("ru").includes(query))
   );
   document.querySelector("#payment-list").replaceChildren(...(
     payments.length ? payments.map(renderPayment) : [element("p", "empty-state", "Нет поручений с таким статусом.")]
@@ -789,6 +1233,20 @@ dateTo.addEventListener("change", filterOperations);
 statementAccount.addEventListener("change", filterOperations);
 accountCurrency.addEventListener("change", renderAccounts);
 paymentFilter.addEventListener("change", filterPayments);
+paymentSearch.addEventListener("input", filterPayments);
+
+document.querySelector("#reset-operation-filters").addEventListener("click", () => {
+  statementAccount.value = bankState.account.reference;
+  search.value = "";
+  direction.value = "all";
+  dateFrom.value = "";
+  dateTo.value = "";
+  filterOperations();
+});
+
+for (const id of ["#overview-transfer", "#payments-transfer"]) {
+  document.querySelector(id).addEventListener("click", openTransfer);
+}
 
 function toggleRecipientFields() {
   const manual = recipientMode.value === "manual";
@@ -802,29 +1260,49 @@ function toggleRecipientFields() {
 }
 
 recipientMode.addEventListener("change", toggleRecipientFields);
-for (const button of newPaymentButtons) {
-  button.addEventListener("click", () => {
-    documentForm.reset();
+function openPaymentForm(prefill = {}) {
+  if (!bankState) return;
+  documentForm.reset();
+  toggleRecipientFields();
+  const typeStart = element("option", "", "Выберите вид платежа");
+  typeStart.value = "";
+  documentType.replaceChildren(typeStart, ...(bankState.payment_types ?? []).map((type) => {
+    const option = element("option", "", type.title);
+    option.value = type.id;
+    return option;
+  }));
+  const start = element("option", "", "Выберите контрагента");
+  start.value = "";
+  directoryRecipient.replaceChildren(start, ...bankState.counterparties.map((recipient) => {
+    const option = element("option", "", recipient.name);
+    option.value = recipient.unp;
+    return option;
+  }));
+  document.querySelector("#document-account").textContent = bankState.account.reference;
+  documentStatus.textContent = "";
+  const matched = bankState.counterparties.find((recipient) =>
+    recipient.unp === prefill.recipientUnp || recipient.name === prefill.name
+  );
+  if (matched) {
+    recipientMode.value = "directory";
     toggleRecipientFields();
-    const typeStart = element("option", "", "Выберите вид платежа");
-    typeStart.value = "";
-    documentType.replaceChildren(typeStart, ...(bankState.payment_types ?? []).map((type) => {
-      const option = element("option", "", type.title);
-      option.value = type.id;
-      return option;
-    }));
-    const start = element("option", "", "Выберите контрагента");
-    start.value = "";
-    directoryRecipient.replaceChildren(start, ...bankState.counterparties.map((recipient) => {
-      const option = element("option", "", recipient.name);
-      option.value = recipient.unp;
-      return option;
-    }));
-    document.querySelector("#document-account").textContent = bankState.account.reference;
-    documentStatus.textContent = "";
-    newDocument.showModal();
-  });
+    directoryRecipient.value = matched.unp;
+  } else if (prefill.name) {
+    recipientMode.value = "manual";
+    toggleRecipientFields();
+    documentForm.elements.name.value = prefill.name;
+    documentForm.elements.unp.value = "DEMO-UNP-999";
+    documentForm.elements.reference.value = "DEMO-BYN-9999";
+    documentForm.elements.bic.value = "DEMO-BIC";
+  }
+  if (prefill.amountMinor !== undefined) {
+    document.querySelector("#document-amount").value = (prefill.amountMinor / 100).toFixed(2);
+  }
+  if (prefill.purpose) documentForm.elements.purpose.value = prefill.purpose;
+  newDocument.showModal();
 }
+
+for (const button of newPaymentButtons) button.addEventListener("click", () => openPaymentForm());
 
 newDocument.addEventListener("cancel", (event) => {
   if (closeDocument.disabled) event.preventDefault();
@@ -899,54 +1377,6 @@ function showAccountDetails() {
   ]);
 }
 for (const button of accountDetailButtons) button.addEventListener("click", showAccountDetails);
-
-function moduleDetails() {
-  const employees = bankState?.payroll?.employees ?? [];
-  const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
-  const credits = bankState?.credits ?? [];
-  const deposits = bankState?.deposits ?? [];
-  const cards = bankState?.cards ?? [];
-  return {
-    "payroll-payments": ["Зарплата и прочие выплаты", [
-      ["Реестр", bankState?.payroll?.registry ?? "—"], ["Статус", "Черновик"],
-      ["Сотрудников", String(employees.length)],
-      ["Итого", formatAmount(total) + " BYN"],
-    ]],
-    employees: ["Список сотрудников на выплату",
-      employees.map((employee) => [
-        employee.number + ". " + employee.name + " · " + employee.position,
-        formatAmount(employee.amount_minor) + " BYN",
-      ])],
-    "tax-certificate": ["Об исполнении налоговых обязательств", [
-      ["Документ", "Образец DEMO-01"], ["Статус", "Демонстрационная справка"],
-    ]],
-    "fund-certificate": ["Об отсутствии обязательств перед Фондом", [
-      ["Документ", "Образец DEMO-02"], ["Статус", "Демонстрационная справка"],
-    ]],
-    "salary-project": ["Зарплатный проект", [
-      ["Сотрудники", "Демореестр"], ["Доступные данные", "Список сотрудников и суммы выплат"],
-    ]],
-    cards: ["Корпоративные карты",
-      cards.map((card) => [
-        card.title + " " + card.number + " · " + card.holder,
-        formatAmount(card.limit_minor) + " " + card.currency + " · " + card.status,
-      ])],
-    credit: ["Кредиты",
-      credits.map((credit) => [
-        credit.product + " · " + credit.id,
-        formatAmount(credit.outstanding_minor) + " из " + formatAmount(credit.amount_minor) + " BYN · " + credit.status,
-      ])],
-    deposit: ["Депозиты",
-      deposits.map((deposit) => [
-        deposit.product + " · " + deposit.id,
-        formatAmount(deposit.amount_minor) + " BYN · " + deposit.status,
-      ])],
-  };
-}
-
-for (const button of document.querySelectorAll("[data-module]")) {
-  button.addEventListener("click", () => showDetails(...moduleDetails()[button.dataset.module]));
-}
 
 document.querySelector("#counterparty-search").addEventListener("submit", (event) => {
   event.preventDefault();

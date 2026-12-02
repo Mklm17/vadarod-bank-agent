@@ -106,6 +106,7 @@
                   <option value="RUB">RUB</option>
                   <option value="EUR">EUR</option>
                 </select>
+                <button type="button" class="button secondary" id="overview-transfer" disabled>Перевод между счетами</button>
                 <button type="button" class="button secondary" id="open-rates" disabled>Курсы валют</button>
               </div>
             </header>
@@ -161,8 +162,10 @@
             <div class="filters">
               <label>С даты <input id="operation-from" type="date"></label>
               <label>По дату <input id="operation-to" type="date"></label>
+              <button type="button" class="button secondary" id="reset-operation-filters">Сбросить фильтры</button>
               <button type="button" class="button secondary" id="export-statement" disabled>Скачать CSV</button>
             </div>
+            <div class="operation-summary" id="operation-summary" aria-live="polite"></div>
             <div class="ledger-list" id="all-operations" aria-live="polite">
               <p class="empty-state">Загружаем операции…</p>
             </div>
@@ -185,6 +188,11 @@
                   <option value="cancelled">Отменённые</option>
                 </select>
               </label>
+              <label class="search-field">
+                <span>Поиск по поручениям</span>
+                <span class="search-input"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="payment-search" type="search" placeholder="Контрагент, номер или назначение" autocomplete="off"></span>
+              </label>
+              <button type="button" class="button secondary" id="payments-transfer" disabled>Перевод между счетами</button>
             </div>
             <div class="payment-list" id="payment-list">
               <p class="empty-state">Загружаем платежи…</p>
@@ -211,22 +219,21 @@
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Список сотрудников на выплату</h2>
               <p>Направление списка сотрудников без платёжного поручения</p>
               <div class="data-list" id="employee-list"><p class="empty-state">Загружаем сотрудников...</p></div>
-              <button type="button" class="module-link" data-module="employees">Перейти к спискам</button>
+              <button type="button" class="button secondary" id="employee-add" disabled>Добавить сотрудника</button>
             </article>
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Справки</h2>
               <p>Направление справок об исполнении или отсутствии обязательств</p>
               <div class="data-list" id="certificate-list"><p class="empty-state">Загружаем справки...</p></div>
               <div class="module-actions">
-                <button type="button" class="module-link" data-module="tax-certificate">Об исполнении налоговых обязательств</button>
-                <button type="button" class="module-link" data-module="fund-certificate">Об отсутствии обязательств перед Фондом</button>
+                <button type="button" class="module-link" data-certificate-kind="tax">Заказать налоговую справку</button>
+                <button type="button" class="module-link" data-certificate-kind="fund">Заказать справку ФСЗН</button>
               </div>
             </article>
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-card"/></svg>Зарплатный проект</h2>
               <p>Подключение зарплатного проекта</p>
               <div class="data-list" id="salary-project"><p class="empty-state">Загружаем проект...</p></div>
-              <button type="button" class="module-link" data-module="salary-project">Подробнее о подключении</button>
             </article>
           </div>
         </section>
@@ -281,6 +288,7 @@
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Компании партнёров</h2>
               <p>Справочник контрагентов демобанка с реквизитами и контактами</p>
               <div class="data-list" id="partner-list"><p class="empty-state">Загружаем партнёров...</p></div>
+              <button type="button" class="button secondary" id="counterparty-add" disabled>Добавить контрагента</button>
             </article>
             <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-services"/></svg>Проверка контрагента</h2>
@@ -308,7 +316,7 @@
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Реквизиты организации</h2><p>Владелец и реквизиты основного расчётного счёта</p>
               <div class="data-list" id="organization-details"><p class="empty-state">Загружаем реквизиты...</p></div>
-              <button type="button" class="module-link" data-account-details disabled>Показать реквизиты</button>
+              <button type="button" class="button secondary" id="copy-organization" disabled>Скопировать реквизиты</button>
             </article>
             <article class="module-card">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>Платёжные документы</h2><p>Черновики, документы на подписи и проведённые поручения</p>
@@ -338,7 +346,6 @@
             <article class="module-card wide">
               <h2><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>Профиль</h2><p>Реквизиты тестовой организации</p>
               <div class="data-list" id="profile-details"><p class="empty-state">Загружаем профиль...</p></div>
-              <button type="button" class="module-link" data-account-details disabled>Открыть профиль</button>
             </article>
           </div>
         </section>
@@ -422,7 +429,20 @@
         <thead><tr><th scope="col">Валюта</th><th scope="col">Покупка</th><th scope="col">Продажа</th></tr></thead>
         <tbody id="rate-rows"></tbody>
       </table>
+      <button type="button" class="button primary" id="rates-transfer" disabled>Обменять валюту</button>
       <form method="dialog"><button class="button secondary">Закрыть</button></form>
+    </dialog>
+
+    <dialog class="new-document" id="action-dialog" aria-labelledby="action-title">
+      <header class="page-heading-row">
+        <h2 id="action-title">Действие</h2>
+        <form method="dialog"><button class="button secondary" id="close-action">Закрыть</button></form>
+      </header>
+      <form class="document-form" id="action-form">
+        <div id="action-fields"></div>
+        <p class="details-status" id="action-status" role="status"></p>
+        <div class="details-actions"><button type="submit" class="button primary" id="action-submit">Сохранить</button></div>
+      </form>
     </dialog>
 
     <dialog class="new-document" id="new-document" aria-labelledby="document-title">

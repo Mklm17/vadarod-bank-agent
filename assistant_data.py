@@ -203,6 +203,8 @@ def _period_rows(bank: dict, period: tuple[date, date], currency: str | None):
         code = account["currency"]
         if currency and code != currency:
             continue
+        if not currency and account["reference"] != bank["account"]["reference"]:
+            continue
         rows = (bank["operations"] if account["reference"] == bank["account"]["reference"]
                 else bank["other_operations"].get(account["reference"], ()))
         for row in rows:
@@ -506,7 +508,8 @@ def read_account_data(
             operation_state.append(filters)
         rows = []
         for account in accounts:
-            operations = bank["other_operations"].get(account["reference"], bank["operations"])
+            operations = (bank["operations"] if account["reference"] == bank["account"]["reference"]
+                          else bank["other_operations"].get(account["reference"], ()))
             rows.extend(
                 (item, account["currency"], account["reference"]) for item in operations
                 if (not matching or item["name"] == matching)

@@ -4,6 +4,7 @@ import secrets
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
@@ -29,9 +30,12 @@ from bank_mock import (
     ACTIVE_BANK,
     BankUnavailable,
     PaymentError,
+    add_counterparty,
+    add_employee,
     cancel_payment,
     confirm_payment,
     counterparty_in_message,
+    create_deposit,
     create_payment_draft,
     failure_mode,
     find_counterparty,
@@ -39,8 +43,15 @@ from bank_mock import (
     get_bank_state,
     repeat_payment,
     register_bank_session,
+    order_payroll_certificate,
+    pay_credit,
     set_failure_mode,
+    submit_payroll_registry,
     submit_payment,
+    toggle_card,
+    transfer_between_accounts,
+    update_card_limit,
+    update_employee,
     verify_payment,
 )
 from llm import (
@@ -230,6 +241,78 @@ def failure_state() -> dict:
 @app.post("/api/demo/failure")
 def failure_toggle(request: FailureRequest) -> dict:
     return {"enabled": set_failure_mode(request.enabled)}
+
+
+@app.post("/api/transfers")
+def transfer(request: TransferRequest) -> dict:
+    return transfer_between_accounts(request.from_reference, request.to_reference, request.amount_minor)
+
+
+@app.post("/api/payroll/employees", status_code=201)
+def create_payroll_employee(request: EmployeeCreateRequest) -> dict:
+    fields = request.model_dump()
+    try:
+        date.fromisoformat(fields["hire_date"])
+    except ValueError as error:
+        raise HTTPException(422, "Укажите корректную дату приёма.") from error
+    if fields["base_minor"] + fields["bonus_minor"] - fields["deduction_minor"] <= 0:
+        raise HTTPException(422, "Итоговая сумма к выплате должна быть положительной.")
+    return add_employee(fields)
+
+
+@app.patch("/api/payroll/employees/{employee_id}")
+def patch_payroll_employee(employee_id: str, request: EmployeePatchRequest) -> dict:
+    fields = request.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(422, "Укажите поля для изменения сотрудника.")
+    if any(value is None for value in fields.values()):
+        raise HTTPException(422, "Поля сотрудника не могут быть пустыми.")
+    current = next((item for item in get_bank_state()["payroll"]["employees"]
+                    if item["id"] == employee_id), None)
+    if current is None:
+        raise PaymentError(404, "Сотрудник не найден.")
+    total = current["base_minor"] + current["bonus_minor"] - current["deduction_minor"]
+    total += fields.get("base_minor", current["base_minor"]) - current["base_minor"]
+    total += fields.get("bonus_minor", current["bonus_minor"]) - current["bonus_minor"]
+    total -= fields.get("deduction_minor", current["deduction_minor"]) - current["deduction_minor"]
+    if total < 0:
+        raise HTTPException(422, "Удержания не могут превышать оклад и премию.")
+    return update_employee(employee_id, fields)
+
+
+@app.post("/api/payroll/registry/submit")
+def submit_registry() -> dict:
+    return submit_payroll_registry()
+
+
+@app.post("/api/payroll/certificates", status_code=201)
+def create_certificate(request: CertificateRequest) -> dict:
+    return order_payroll_certificate(request.kind)
+
+
+@app.post("/api/counterparties", status_code=201)
+def create_counterparty(request: CounterpartyCreateRequest) -> dict:
+    return add_counterparty(request.model_dump())
+
+
+@app.post("/api/cards/{card_id}/toggle")
+def card_toggle(card_id: str) -> dict:
+    return toggle_card(card_id)
+
+
+@app.patch("/api/cards/{card_id}/limit")
+def card_limit(card_id: str, request: CardLimitRequest) -> dict:
+    return update_card_limit(card_id, request.limit_minor)
+
+
+@app.post("/api/credits/{credit_id}/pay")
+def credit_payment(credit_id: str, request: CreditPaymentRequest | None = None) -> dict:
+    return pay_credit(credit_id, request.amount_minor if request else None)
+
+
+@app.post("/api/deposits", status_code=201)
+def open_deposit(request: DepositRequest) -> dict:
+    return create_deposit(request.offer_id, request.amount_minor)
 
 
 @app.post("/api/payments/check")

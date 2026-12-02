@@ -190,7 +190,7 @@ SECTIONS = (
             {
                 "id": "registry",
                 "title": "Зарплата и прочие выплаты",
-                "data": ("реестр «Реестр № 12»", "статус «черновик»", "6 сотрудников", "итого 6 390,00 BYN"),
+                "data": ("текущий реестр и статус из демобанка", "состав сотрудников и сумма выплат из актуальных данных"),
                 "examples": ("Что по зарплате?", "Какой реестр выплат?"),
                 "reaction": "Называет реестр, статус, число сотрудников и итоговую сумму.",
             },
@@ -572,7 +572,12 @@ def _answer_payment_check(bank: dict, query: str) -> tuple[str, list[str]]:
 
 def answer_payroll_registry(bank: dict, _query: str) -> tuple[str, list[str]]:
     payroll = bank["payroll"]
-    total = sum(item["amount_minor"] for item in payroll["employees"])
+    employees = [item for item in payroll["employees"] if item.get("included", True)]
+    total = sum(item["amount_minor"] for item in employees)
+    labels = {"draft": "Черновик", "awaiting": "На подписи", "completed": "Выплачен"}
+    status = labels.get(payroll["status"], payroll["status"])
+    settlement = ("Выплата проведена." if payroll["status"] == "completed"
+                  else "Реестр ещё не списан со счёта.")
     reply = (
         f"В разделе «Зарплата» реестр «{payroll['registry']}» в статусе «черновик»: "
         f"сотрудников: {len(payroll['employees'])}, итого {format_amount(total)}. "
@@ -588,10 +593,11 @@ def answer_payroll_registry(bank: dict, _query: str) -> tuple[str, list[str]]:
 def _answer_employees(bank: dict, query: str) -> tuple[str, list[str]]:
     employees = bank["payroll"]["employees"]
     lines = "\n".join(
-        f"{item['number']}. {item['name']} — {item['position']} — {format_amount(item['amount_minor'])}"
+        f"{item['number']}. {item['name']} — {item['position']} · {item['pay_type']} · "
+        f"{'включён' if item.get('included', True) else 'исключён'} — {format_amount(item['amount_minor'])}"
         for item in employees
     )
-    total = sum(item["amount_minor"] for item in employees)
+    total = sum(item["amount_minor"] for item in employees if item.get("included", True))
     return (
         f"Список сотрудников на выплату:\n{lines}\nИтого — {format_amount(total)}.",
         ["Прочитан демосписок сотрудников (GET /api/bank, раздел payroll)."],
@@ -606,9 +612,9 @@ def _answer_certificate(bank: dict, query: str) -> tuple[str, list[str]]:
         selected = [item for item in certificates if "фонд" in item["title"].casefold()]
     else:
         selected = list(certificates)
-    lines = "\n".join(f"• {item['title']} — {item['document']}" for item in selected)
+    lines = "\n".join(f"• {item['title']} — {item['document']} · {item['status']}" for item in selected)
     return (
-        f"В разделе «Зарплата» доступны демосправки:\n{lines}\nЭто образцы, а не подписанные документы.",
+        f"Справки в разделе «Зарплата»:\n{lines or 'Пока нет справок.'}",
         ["Прочитан список справок (GET /api/bank, раздел payroll)."],
     )
 
