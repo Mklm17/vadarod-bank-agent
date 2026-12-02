@@ -1,4 +1,6 @@
+import os
 import re
+import secrets
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ from assistant_data import (
     read_account_data, statement_period, statement_summary, supplier_payment_evidence, top_statement_expenses,
 )
 from bank_mock import (
+    ACTIVE_BANK,
     BankUnavailable,
     PaymentError,
     cancel_payment,
@@ -29,8 +32,10 @@ from bank_mock import (
     create_payment_draft,
     failure_mode,
     find_counterparty,
+    find_bank_session,
     get_bank_state,
     repeat_payment,
+    register_bank_session,
     set_failure_mode,
     submit_payment,
     verify_payment,
@@ -63,20 +68,46 @@ CHAT_CONTEXT: OrderedDict[tuple[str, UUID], ChatContext] = OrderedDict()
 CHAT_LOCK = Lock()
 
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+PUBLIC_DEMO = os.environ.get("VADAROD_PUBLIC") == "1"
+PUBLIC_SESSION_COOKIE = "__Host-vadarod-session"
 MONTH_FOLLOWUP = re.compile(r"^(?:" + "|".join(MONTHS) + ")")
 
 
 @app.middleware("http")
 async def audit_context(request: Request, call_next):
+    path = request.url.path
     raw = request.headers.get("x-demo-session", "")
     session = raw if SESSION_PATTERN.fullmatch(raw) else "anonymous"
+    issued_session = False
+    active_bank = None
+    if PUBLIC_DEMO:
+        if path.startswith("/api/") or path in ("/", "/index.html"):
+            session = request.cookies.get(PUBLIC_SESSION_COOKIE, "")
+            active_bank = find_bank_session(session)
+            if active_bank is None and path.startswith("/api/"):
+                return JSONResponse(
+                    status_code=401, content={"detail": "Демосессия закончилась. Обновите страницу."},
+                    headers={"Cache-Control": "no-store"},
+                )
+            if active_bank is None:
+                session = secrets.token_urlsafe(32)
+                active_bank = register_bank_session(session)
+                issued_session = True
+        else:
+            session = "anonymous"
+    elif path.startswith("/api/"):
+        active_bank = register_bank_session(session)
+    bank_token = ACTIVE_BANK.set(active_bank)
     session_token = SESSION.set(session)
     request_token = REQUEST.set(uuid.uuid4().hex[:12])
     try:
         response = await call_next(request)
-        response.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
+        response.headers.setdefault("Cache-Control", "no-store" if path.startswith("/api/") or issued_session else "no-cache")
+        if issued_session:
+            response.set_cookie(PUBLIC_SESSION_COOKIE, session, httponly=True, secure=True, samesite="strict", path="/")
         return response
     finally:
+        ACTIVE_BANK.reset(bank_token)
         SESSION.reset(session_token)
         REQUEST.reset(request_token)
 
@@ -453,6 +484,17 @@ async def scan_document(request: Request) -> dict:
         return await run_in_threadpool(recognize_document, bytes(payload), media_type)
     except DocumentError as error:
         raise HTTPException(error.status_code, str(error)) from error
+
+
+@app.get("/healthz")
+def health() -> JSONResponse:
+    status = {
+        "voice": voice_ready(),
+        "document": document_ready(),
+        "openrouter_configured": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
+    }
+    return JSONResponse(status, status_code=200 if all(status.values()) else 503,
+                        headers={"Cache-Control": "no-store"})
 
 
 app.mount(
