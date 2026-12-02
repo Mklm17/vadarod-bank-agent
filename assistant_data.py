@@ -1,9 +1,14 @@
 """Подбор фактов для помощника из локального снимка демобанка."""
 
 import re
+from calendar import monthrange
 from collections import Counter
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
-from bank_mock import counterparty_in_message, format_amount, get_bank_state, get_monthly_forecast
+from bank_mock import (
+    EXPENSE_RULES, counterparty_in_message, expense_kind, format_amount, get_bank_state, get_monthly_forecast,
+)
 
 
 STATUS_NAMES = {
@@ -16,14 +21,171 @@ CURRENCIES = {
     "RUB": r"(?<!\w)rub(?!\w)|российск",
     "USD": r"(?<!\w)usd(?!\w)|доллар",
 }
+MONTHS = (
+    "январ", "феврал", "март", "апрел", "ма[йяе]", "июн",
+    "июл", "август", "сентябр", "октябр", "ноябр", "декабр",
+)
+PERIOD_MISSING = re.compile(r"за (?:заданн\w* |выбранн\w* |определ[её]нн\w* )?период[?.!]*$")
+SUMMARY_QUERY = re.compile(
+    r"^(?:пожалуйста,?\s+)?(?:(?:сделай|собери|подготовь|покажи|дай|сформируй|подведи)\s+)?"
+    r"(?:сводк\w*|итоги|отч[её]т)\b"
+)
+AMOUNT_NUMBER = r"(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[,.][0-9]{1,2})?"
+AMOUNT_UNIT = r"(?:byn|rub|eur|usd|руб\w*|евро|доллар\w*)"
+PAYMENT_DIRECTION = r"(?:потрат\w*|потрач\w*|(?:за|о)?платил\w*|списа[лн]\w*|ушл\w*|перев[её](?:л|ла|ли)|перечисл\w*|пришл\w*|поступил\w*|зачислил\w*)"
+OPERATION_QUESTION = re.compile(
+    rf"\b(?:кому|на что|за что|куда|от кого|откуда)(?:\s+[а-яё]+){{0,3}}\s+{PAYMENT_DIRECTION}\b"
+)
+AMOUNT_FOLLOWUP = re.compile(rf"(?:на(?: сумму)?\s+)?{AMOUNT_NUMBER}(?:\s*{AMOUNT_UNIT})?[?!]?")
+DEBT_QUERY = re.compile(
+    r"\b(?:сколько\s+(?:я\s+|мы\s+|ещ[её]\s+){0,3}(?:долж(?:ен|на|ны)|осталось\s+(?:за)?платить)"
+    r"|задолженность|неоплаченн\w*\s+сч[её]т\w*)\b"
+)
+DATE_HELP = re.compile(
+    r"\b(?:не\s+(?:помню|знаю)\s+(?:точн\w*\s+)?дат\w*|"
+    r"(?:предложи\w*|покажи\w*|подскажи\w*|какие|выбери\w*)\s+(?:доступн\w*\s+)?дат\w*)\b"
+)
+
+
+@dataclass(frozen=True)
+class ListedBankItem:
+    kind: str
+    row: dict
+    currency: str
+    account_reference: str | None = None
+
+
+def statement_period(query: str, today: date | None = None) -> tuple[date, date] | None:
+    today = today or datetime.now(timezone(timedelta(hours=3))).date()
+    dates = re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", query)
+    if dates:
+        if len(dates) > 2:
+            raise ValueError("Укажите одну дату или начало и конец периода.")
+        try:
+            first, last = date.fromisoformat(dates[0]), date.fromisoformat(dates[-1])
+        except ValueError as error:
+            raise ValueError("Такая дата отсутствует в календаре. Укажите её в формате ГГГГ-ММ-ДД.") from error
+        if first > last:
+            raise ValueError("Дата начала позже даты окончания. Уточните период.")
+        return first, last
+    if "прошлый месяц" in query or "прошлого месяца" in query:
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    if "этот месяц" in query or "текущий месяц" in query:
+        return today.replace(day=1), today
+    month = next(
+        (index for index, stem in enumerate(MONTHS, 1)
+         if re.search(r"(?:\b(?:за|в)\s+|^)" + stem + r"[а-яё]*\b", query)),
+        None,
+    )
+    if month:
+        found_year = re.search(r"(?<!\d)(20\d{2})(?!\d)", query)
+        year = int(found_year.group()) if found_year else today.year - int(month > today.month)
+        return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+    return None
 
 
 def _currency(query: str) -> str | None:
     return next((code for code, pattern in CURRENCIES.items() if re.search(pattern, query)), None)
 
 
+def query_amount(query: str) -> int | None:
+    match = re.search(rf"\b({AMOUNT_NUMBER})\s*{AMOUNT_UNIT}\b", query)
+    if not match:
+        match = re.search(
+            rf"\b(?:на(?: сумму)?|суммой|{PAYMENT_DIRECTION})\s+({AMOUNT_NUMBER})\b(?![0-9,.:-]|\s+год\b)",
+            query,
+        )
+    if not match:
+        return None
+    whole, _, fraction = "".join(match[1].split()).replace(",", ".").partition(".")
+    return int(whole) * 100 + int(fraction.ljust(2, "0"))
+
+
 def _money(minor: int, currency: str) -> str:
     return format_amount(minor).replace("BYN", currency)
+
+
+def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_dates: bool = False) -> tuple[str, list[str]]:
+    try:
+        period = statement_period(clarification) or statement_period(query)
+    except ValueError as error:
+        return str(error), []
+    bank = get_bank_state()
+    alias = counterparty_in_message(clarification) or counterparty_in_message(query)
+    terms = [prefix for _, prefixes in EXPENSE_RULES for prefix in prefixes if prefix in query]
+    scoped = _currency(query) not in (None, "BYN") or bool(re.search(r"кредит|ипотек", query))
+    unsupported = "Точную сумму долга по данным демобанка определить нельзя: здесь нет реестра счетов поставщиков."
+
+    def matches(row: dict) -> bool:
+        return (
+            not scoped
+            and (not alias or alias in row["name"].casefold())
+            and (not terms or any(prefix in row["purpose"].casefold() for prefix in terms))
+            and (not period or period[0].isoformat() <= row["date"] <= period[1].isoformat())
+        )
+
+    awaiting = [row for row in bank["payments"] if row["status"] == "awaiting" and matches(row)]
+    debits = [row for row in bank["operations"] if row["amount_minor"] < 0 and matches(row)]
+    steps = ["Проверены поручения на подписи и проведённые списания по теме запроса."]
+    if not awaiting and not debits:
+        return unsupported + " Подходящих записей по указанным условиям нет.", steps
+
+    def line(row: dict) -> str:
+        return f"• {row['date']} · {row['name']} · {format_amount(abs(row['amount_minor']))} · {row['purpose']}"
+
+    parts = [unsupported]
+    if awaiting:
+        parts.append(
+            "Поручения на подписи на " + format_amount(sum(row["amount_minor"] for row in awaiting)) + ":\n"
+            + "\n".join(line(row) for row in awaiting[:4])
+        )
+    if (suggest_dates or not awaiting) and debits:
+        latest_by_date = {}
+        for row in debits:
+            latest_by_date.setdefault(row["date"], row)
+        parts.append("Даты проведённых списаний:\n" + "\n".join(
+            line(latest_by_date[day]) for day in sorted(latest_by_date, reverse=True)[:4]
+        ))
+    if not period or period[0] != period[1]:
+        parts.append("Какую из этих дат проверить подробнее?")
+    return "\n\n".join(parts), steps
+
+
+def statement_summary(query: str) -> tuple[str, list[str]]:
+    try:
+        period = statement_period(query)
+    except ValueError as error:
+        return str(error), []
+    if not period:
+        return "За какой период собрать сводку? Например, за ноябрь 2026.", []
+    start, end = (day.isoformat() for day in period)
+    bank = get_bank_state()
+    currency = _currency(query)
+    totals: dict[str, Counter] = {}
+    for account in bank["accounts"]:
+        code = account["currency"]
+        if currency and code != currency:
+            continue
+        rows = (bank["operations"] if account["reference"] == bank["account"]["reference"]
+                else bank["other_operations"].get(account["reference"], ()))
+        for row in rows:
+            if not start <= row["date"] <= end:
+                continue
+            amount = row["amount_minor"]
+            total = totals.setdefault(code, Counter())
+            total["income" if amount > 0 else "expenses"] += abs(amount)
+            total["count"] += 1
+    header = f"Сводка с {period[0]:%d.%m.%Y} по {period[1]:%d.%m.%Y}"
+    lines = [
+        f"• {code}: поступило {_money(total['income'], code)}, списано {_money(total['expenses'], code)}. "
+        f"Чистый поток {_money(total['income'] - total['expenses'], code)}. Операций: {total['count']}."
+        for code, total in totals.items()
+    ]
+    return (
+        header + "\n\n" + ("\n".join(lines) or "За этот период в выписке нет операций по выбранным счетам."),
+        ["В выписке выбраны проведённые операции за указанный период. Итоги рассчитаны отдельно по валютам."],
+    )
 
 
 def _accounts(accounts: list[dict]) -> str:
@@ -59,20 +221,43 @@ def forecast_reply() -> tuple[str, list[str]]:
     )
 
 
-def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[str]] | None:
+def read_account_data(
+    query: str, intent: str | None = None, *, suggest_dates: bool = False,
+    listed_items: list[ListedBankItem] | None = None,
+) -> tuple[str, list[str]] | None:
     query = query.casefold()
     overview = bool(re.search(r"что .*на (?:мо[её]м )?(?:аккаунте|профиле)|обзор (?:аккаунта|счетов)|что у меня есть", query))
     asks_accounts = bool(re.search(r"все счета|по всем счетам|общий остаток|какие.*счета|список счетов|сколько.*счетов|мой (?:аккаунт|профиль)", query))
     asks_requisites = "реквизит" in query
     asks_rates = bool(re.search(r"курс|котировк", query))
     asks_payments = bool(re.search(r"на подписи|черновик|отмен[её]н|провед[её]н|статус.*(?:плат|поруч|документ)|плат[её]ж.*№", query))
-    asks_operations = bool(re.search(r"выписк|операци|транзакц|последние (?:списани|поступлен)", query))
+    asks_operations = bool(re.search(r"выписк|операци|транзакц|движение по сч[её]ту|последние списани|поступлен|зачислен", query))
     asks_directory = "контрагент" in query
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
     currency = _currency(query)
+    amount = query_amount(query)
+    incoming = bool(re.search(r"поступлен|поступил|зачислен|зачислил|пришл", query))
+    outgoing = bool(re.search(r"списан|списал|потрат|потрач|расход|(?:за|о)?платил|затрат|ушл|перев[её]л|перечисл", query))
+    specific_operation = bool(OPERATION_QUESTION.search(query))
+    exact_lookup = amount is not None and (specific_operation or incoming or outgoing or asks_operations or
+                                           bool(re.search(r"плат[её]ж|перевод", query)))
+    if specific_operation and amount is None and not asks_operations and not suggest_dates:
+        try:
+            has_period = statement_period(query) is not None
+        except ValueError as error:
+            return str(error), []
+        if not has_period:
+            return "На какую сумму была операция? Если помните дату, укажите её тоже.", []
+        asks_operations = True
+    if (exact_lookup and not asks_payments) or suggest_dates:
+        asks_operations = True
+    aggregate = amount is None and "сколько" in query and (outgoing or incoming)
+    alias = counterparty_in_message(query)
+    if aggregate and (alias or currency or " за " in query or incoming):
+        asks_operations = True
     if intent == "accounts":
         asks_accounts = True
-    if intent == "operations":
+    if intent in ("operations", "statement"):
         asks_operations = True
     if intent == "payment_status":
         asks_payments = True
@@ -110,43 +295,98 @@ def read_account_data(query: str, intent: str | None = None) -> tuple[str, list[
             item for item in bank["payments"]
             if (not selected or item["status"] in selected)
             and (not number or int(item["id"]) == int(number[1]))
+            and (amount is None or item["amount_minor"] == amount)
         ]
         if overview:
             summary = Counter(item["status"] for item in payments)
             facts.append("Поручения — " + (", ".join(f"{count} ({STATUS_NAMES[key]})" for key, count in summary.items()) or "список пуст") + ".")
         else:
-            facts.append("\n".join(
-                f"• № {item['id']} · {item['name']} · {_money(item['amount_minor'], 'BYN')} · {STATUS_NAMES[item['status']]}"
-                for item in payments[:8]
-            ) or "Поручений с такими параметрами нет.")
+            payment_lines = []
+            for item in payments[:8]:
+                prefix = "•"
+                if listed_items is not None:
+                    listed_items.append(ListedBankItem("payment", item, "BYN"))
+                    prefix = f"{len(listed_items)}."
+                payment_lines.append(
+                    f"{prefix} № {item['id']} · {item['name']} · {_money(item['amount_minor'], 'BYN')} · {STATUS_NAMES[item['status']]}"
+                )
+            facts.append("\n".join(payment_lines) or "Поручений с такими параметрами нет.")
         if len(payments) > 8 and not overview:
             facts.append(f"Показано 8 из {len(payments)} поручений. Полный список в разделе «Расчёты».")
         steps.append("Проверены статусы платёжных поручений.")
     if asks_operations:
-        alias = counterparty_in_message(query)
+        if PERIOD_MISSING.search(query):
+            return "За какой период нужна выписка? Например, «за ноябрь» или «с 2026-11-25 по 2026-11-30».", []
+        try:
+            period = statement_period(query)
+        except ValueError as error:
+            return str(error), []
         if not alias and re.search(r"(?:контрагент[ауе]?|поставщик[ауе]?)\s+[а-яё]", query):
             return "Не удалось определить нужного контрагента. Уточните название или УНП.", [
                 "Для поиска по контрагенту нужно однозначное совпадение в справочнике."
             ]
         matching = next((item["name"] for item in bank["counterparties"] if alias and alias in item["name"].casefold()), None)
+        categories = {
+            name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)
+        }
         rows = []
         for account in accounts:
             operations = bank["other_operations"].get(account["reference"], bank["operations"])
             rows.extend(
-                (item, account["currency"]) for item in operations
+                (item, account["currency"], account["reference"]) for item in operations
                 if (not matching or item["name"] == matching)
-                and ("аренд" not in query or item["category"] == "Аренда")
-                and ("списан" not in query or item["amount_minor"] < 0)
-                and ("поступлен" not in query or item["amount_minor"] > 0)
+                and (amount is None or abs(item["amount_minor"]) == amount)
+                and (not period or period[0].isoformat() <= item["date"] <= period[1].isoformat())
+                and (not categories or expense_kind(item["purpose"]) in categories)
+                and (not outgoing or incoming or item["amount_minor"] < 0)
+                and (not incoming or outgoing or item["amount_minor"] > 0)
             )
         rows.sort(key=lambda pair: pair[0]["date"], reverse=True)
-        facts.append("\n".join(
-            f"• {item['date']} · {item['name']} · {item['purpose']} · "
-            f"{'−' if item['amount_minor'] < 0 else '+'}{_money(abs(item['amount_minor']), code)}"
-            for item, code in rows[:5]
-        ) or "В доступной выписке таких операций нет.")
-        if len(rows) > 5:
-            facts.append("Показано 5 последних операций. Полная история доступна в разделе «Выписка».")
+        if suggest_dates:
+            dates = {}
+            for item, code, _ in rows:
+                dates.setdefault(item["date"], (item, code))
+            options = "\n".join(
+                f"• {day} · {item['name']} · {_money(abs(item['amount_minor']), code)} · {item['purpose']}"
+                for day, (item, code) in list(dates.items())[:5]
+            )
+            reply = ("Вот несколько дат из выписки по вашему запросу:\n" + options + "\n\nКакую дату проверить?"
+                     if options else "По этим условиям подходящих дат в выписке нет. Может быть, помните получателя или сумму?")
+            return reply, ["Проверены даты подходящих операций в выписке."]
+        if period:
+            steps.append(f"Взяты записи за период с {period[0]} по {period[1]} включительно.")
+        if matching:
+            steps.append("Операции отфильтрованы по контрагенту из справочника.")
+        if amount is not None:
+            steps.append("Проверено точное совпадение суммы операции.")
+        if aggregate and rows:
+            totals = Counter()
+            for item, code, _ in rows:
+                direction = "Списания" if item["amount_minor"] < 0 else "Поступления"
+                totals[direction, code] += abs(item["amount_minor"])
+            facts.append("\n".join(f"{direction}: {_money(total, code)}." for (direction, code), total in totals.items()))
+            steps.append("Суммы рассчитаны отдельно по валютам и направлениям.")
+        limit = 20 if "все" in query or "выписк" in query else 5
+        no_rows = "В выписке нет операций по этим условиям. Изменить период или проверить другого контрагента?"
+        if exact_lookup:
+            value = _money(amount, currency) if currency else format_amount(amount).removesuffix(" BYN")
+            operation = "списания" if outgoing and not incoming else "поступления" if incoming and not outgoing else "операции"
+            no_rows = f"В выписке не нашёл {operation} на {value}. Проверьте сумму или валюту."
+            if len(rows) > 1:
+                facts.append("Есть несколько совпадений по сумме. Какую дату или контрагента проверить?")
+        operation_lines = []
+        for item, code, reference in rows[:limit]:
+            prefix = "•"
+            if listed_items is not None:
+                listed_items.append(ListedBankItem("operation", item, code, reference))
+                prefix = f"{len(listed_items)}."
+            operation_lines.append(
+                f"{prefix} {item['date']} · {item['name']} · {item['purpose']} · "
+                f"{'−' if item['amount_minor'] < 0 else '+'}{_money(abs(item['amount_minor']), code)}"
+            )
+        facts.append("\n".join(operation_lines) or no_rows)
+        if len(rows) > limit:
+            facts.append(f"Показано {limit} из {len(rows)} операций. Полная история доступна в разделе «Выписка».")
         steps.append("Получены операции по доступным счетам и отсортированы от новых к старым.")
     alias = counterparty_in_message(query) if asks_directory or asks_requisites else None
     if (asks_directory and not asks_operations) or (asks_requisites and alias):

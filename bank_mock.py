@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 
 from audit import record
+from demo_history import demo_counterparties, generate_history
 
 ACCOUNT = {
     "label": "Расчётный счёт",
@@ -76,7 +77,7 @@ OPERATIONS = [
     {"date": "2026-11-30", "name": "ООО «Модуль»", "purpose": "Оплата по счёту № 31",
      "category": "Выручка", "amount_minor": 280000},
     {"date": "2026-11-28", "name": "ООО «Квартал»", "purpose": "Аренда мастерской за ноябрь",
-     "category": "Аренда", "amount_minor": -95000},
+     "category": "Аренда", "amount_minor": -95000, "payment_id": "013"},
     {"date": "2026-11-27", "name": "ООО «Принтком»", "purpose": "Печать упаковки",
      "category": "Поставщики", "amount_minor": -32000},
     {"date": "2026-11-26", "name": "ООО «Принтком»", "purpose": "Оплата упаковки по счёту № 39",
@@ -132,11 +133,27 @@ COUNTERPARTIES = {
     "модуль": {"name": "ООО «Модуль»", "reference": "DEMO-BYN-1765",
                "unp": "DEMO-UNP-003", "bic": "DEMO-BIC", "category": "Поставщики"},
 }
+COUNTERPARTIES.update(demo_counterparties())
 COUNTERPARTY_FORMS = {
     "принткому": "принтком", "принткома": "принтком",
     "кварталу": "квартал", "квартала": "квартал",
     "модулю": "модуль", "модуля": "модуль",
+    "демокурьеру": "демокурьер", "демокурьера": "демокурьер",
+    "демопринту": "демопринт", "демопринта": "демопринт",
+    "демотаре": "демотара", "демотары": "демотара",
+    "демолинии": "демолиния", "демолинию": "демолиния",
+    "демоскладу": "демосклад", "демосклада": "демосклад",
+    "демобумаге": "демобумага", "демобумаги": "демобумага",
+    "демосезону": "демосезон", "демосезона": "демосезон",
+    "демотиражу": "демотираж", "демотиража": "демотираж",
+    "демолисту": "демолист", "демолиста": "демолист",
 }
+
+_DEMO_PAYMENTS, _DEMO_OPERATIONS = generate_history(COUNTERPARTIES)
+PAYMENTS.extend(_DEMO_PAYMENTS)
+OPERATIONS.extend(_DEMO_OPERATIONS)
+PAYMENTS.sort(key=lambda item: item["date"], reverse=True)
+OPERATIONS.sort(key=lambda item: item["date"], reverse=True)
 
 
 class PaymentError(Exception):
@@ -349,6 +366,7 @@ def confirm_payment(payment_id: str) -> dict:
             "purpose": payment["purpose"],
             "category": payment["category"],
             "amount_minor": -amount,
+            "payment_id": payment_id,
         }
         record("payment.confirm", result="confirmed", payment_id=payment_id, amount_minor=amount)
         ACCOUNT["balance_minor"] -= amount
