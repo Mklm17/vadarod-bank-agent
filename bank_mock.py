@@ -1,11 +1,14 @@
 """Вымышленные данные для демонстрации бизнес-банка."""
 
 import re
+import uuid
 from calendar import monthrange
 from collections import OrderedDict
+from copy import deepcopy
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from threading import Lock
 
 from audit import SESSION, record
@@ -40,30 +43,44 @@ DEMO_RECURRING_DEBITS = (
 )
 
 PAYROLL_EMPLOYEES = (
-    {"number": 1, "name": "Ланская Марина Сергеевна", "position": "Главный бухгалтер",
-     "department": "Бухгалтерия", "hire_date": "2021-02-01", "payout_account": "•• 1204",
-     "amount_minor": 145000},
-    {"number": 2, "name": "Ковалёв Дмитрий Андреевич", "position": "Менеджер по продажам",
-     "department": "Продажи", "hire_date": "2022-06-13", "payout_account": "•• 3317",
-     "amount_minor": 125000},
-    {"number": 3, "name": "Савицкая Елена Викторовна", "position": "Дизайнер",
-     "department": "Производство", "hire_date": "2023-01-09", "payout_account": "•• 5082",
-     "amount_minor": 110000},
-    {"number": 4, "name": "Борисевич Артём Игоревич", "position": "Печатник",
-     "department": "Производство", "hire_date": "2022-09-05", "payout_account": "•• 7741",
-     "amount_minor": 98000},
-    {"number": 5, "name": "Новик Ольга Петровна", "position": "Кладовщик",
-     "department": "Логистика", "hire_date": "2024-03-18", "payout_account": "•• 6620",
-     "amount_minor": 85000},
-    {"number": 6, "name": "Тарасевич Сергей Николаевич", "position": "Курьер",
-     "department": "Логистика", "hire_date": "2024-11-11", "payout_account": "•• 2198",
-     "amount_minor": 76000},
+    {"id": "EMP-001", "number": 1, "name": "Ланская Марина Сергеевна", "position": "Главный бухгалтер",
+     "department": "Бухгалтерия", "hire_date": "2021-02-01", "payout_account": "DEMO-BYN-1204",
+     "pay_type": "Оклад + премия", "base_minor": 130000, "bonus_minor": 20000,
+     "deduction_minor": 5000, "note": "Включая премию за план", "amount_minor": 145000, "included": True},
+    {"id": "EMP-002", "number": 2, "name": "Ковалёв Дмитрий Андреевич", "position": "Менеджер по продажам",
+     "department": "Продажи", "hire_date": "2022-06-13", "payout_account": "DEMO-BYN-3317",
+     "pay_type": "Аванс + основная часть", "base_minor": 140000, "bonus_minor": 10000,
+     "deduction_minor": 25000, "note": "Аванс 250 BYN учтён", "amount_minor": 125000, "included": True},
+    {"id": "EMP-003", "number": 3, "name": "Савицкая Елена Викторовна", "position": "Дизайнер",
+     "department": "Производство", "hire_date": "2023-01-09", "payout_account": "DEMO-BYN-5082",
+     "pay_type": "Оклад + премия", "base_minor": 115000, "bonus_minor": 15000,
+     "deduction_minor": 20000, "note": "Больничный 3 дня", "amount_minor": 110000, "included": True},
+    {"id": "EMP-004", "number": 4, "name": "Борисевич Артём Игоревич", "position": "Печатник",
+     "department": "Производство", "hire_date": "2022-09-05", "payout_account": "DEMO-BYN-7741",
+     "pay_type": "Почасовая", "base_minor": 111000, "bonus_minor": 8000,
+     "deduction_minor": 21000, "note": "148 часов × 7,50 BYN", "amount_minor": 98000, "included": True},
+    {"id": "EMP-005", "number": 5, "name": "Новик Ольга Петровна", "position": "Кладовщик",
+     "department": "Логистика", "hire_date": "2024-03-18", "payout_account": "DEMO-BYN-6620",
+     "pay_type": "Оклад", "base_minor": 90000, "bonus_minor": 0,
+     "deduction_minor": 5000, "note": "Удержание за аванс", "amount_minor": 85000, "included": True},
+    {"id": "EMP-006", "number": 6, "name": "Тарасевич Сергей Николаевич", "position": "Курьер",
+     "department": "Логистика", "hire_date": "2024-11-11", "payout_account": "DEMO-BYN-2198",
+     "pay_type": "Сдельная / проектная", "base_minor": 68000, "bonus_minor": 12000,
+     "deduction_minor": 4000, "note": "Доплата за срочные доставки", "amount_minor": 76000, "included": True},
+    {"id": "EMP-007", "number": 7, "name": "Мельникова Дарья Павловна", "position": "Специалист по закупкам",
+     "department": "Снабжение", "hire_date": "2025-02-03", "payout_account": "DEMO-BYN-9086",
+     "pay_type": "Аванс + основная часть", "base_minor": 102000, "bonus_minor": 9000,
+     "deduction_minor": 11000, "note": "Основная часть после аванса", "amount_minor": 100000, "included": True},
+    {"id": "EMP-008", "number": 8, "name": "Гончаров Павел Ильич", "position": "Верстальщик",
+     "department": "Производство", "hire_date": "2025-08-19", "payout_account": "DEMO-BYN-4432",
+     "pay_type": "Сдельная / проектная", "base_minor": 72000, "bonus_minor": 18000,
+     "deduction_minor": 5000, "note": "Макеты для ноябрьского тиража", "amount_minor": 85000, "included": True},
 )
 
 PAYROLL = {
     "registry": "Реестр № 12",
     "status": "draft",
-    "employees": PAYROLL_EMPLOYEES,
+    "employees": list(PAYROLL_EMPLOYEES),
     "certificates": (
         {"id": "tax-certificate", "title": "Об исполнении налоговых обязательств",
          "document": "Образец DEMO-01", "issued": "2026-12-01", "valid_until": "2027-03-01",
@@ -158,7 +175,7 @@ CARDS = (
 )
 
 ORGANIZATION = {
-    "name": "ИП Роберт Левацкий",
+    "name": "ИП Алексей Ланской",
     "short_name": "ИП Ланской А. В.",
     "unp": "DEMO-UNP-777",
     "registration": "Свидетельство о регистрации № DEMO-REG-4812 от 12.03.2019",
@@ -207,12 +224,33 @@ OTHER_OPERATIONS = {
     "DEMO-RUB-4813": (
         {"date": "2026-11-28", "name": "ООО «Модуль»", "purpose": "Оплата тиража",
          "category": "Выручка", "amount_minor": 300000},
+        {"date": "2026-11-21", "name": "ООО «БелМаркет»", "purpose": "Возврат за материалы",
+         "category": "Поступления", "amount_minor": 85000},
+        {"date": "2026-11-12", "name": "ООО «ЛогистикПлюс»", "purpose": "Доставка образцов",
+         "category": "Логистика", "amount_minor": -42000},
     ),
     "DEMO-EUR-4814": (
         {"date": "2026-11-27", "name": "ООО «Модуль»", "purpose": "Оплата заказа",
          "category": "Выручка", "amount_minor": 200000},
+        {"date": "2026-11-18", "name": "ООО «ДемоСезон»", "purpose": "Предоплата за бумагу",
+         "category": "Поставщики", "amount_minor": -63000},
+        {"date": "2026-11-08", "name": "ООО «БелМаркет»", "purpose": "Поступление за упаковку",
+         "category": "Выручка", "amount_minor": 122000},
     ),
-    "DEMO-BYN-4815": (),
+    "DEMO-BYN-4815": (
+        {"date": "2026-12-01", "name": "АЗС «ДемоТопливо»", "purpose": "Топливо для доставки",
+         "category": "Транспорт", "amount_minor": -4850},
+        {"date": "2026-11-28", "name": "Магазин «ОфисДемо»", "purpose": "Канцелярские товары",
+         "category": "Офис", "amount_minor": -2750},
+        {"date": "2026-11-25", "name": "ООО «ДемоМедиа»", "purpose": "Реклама тиража",
+         "category": "Реклама", "amount_minor": -6800},
+        {"date": "2026-11-20", "name": "Перевод с расчётного счёта", "purpose": "Пополнение карточного счёта",
+         "category": "Перевод между счетами", "amount_minor": 35000},
+        {"date": "2026-11-18", "name": "АЗС «ДемоТопливо»", "purpose": "Топливо для курьера",
+         "category": "Транспорт", "amount_minor": -3920},
+        {"date": "2026-11-14", "name": "Магазин «ОфисДемо»", "purpose": "Бумага и расходные материалы",
+         "category": "Офис", "amount_minor": -3180},
+    ),
 }
 
 OPERATIONS = [
@@ -339,6 +377,13 @@ class DemoBank:
     account: dict
     operations: list[dict]
     payments: list[dict]
+    other_accounts: list[dict]
+    other_operations: dict[str, list[dict]]
+    counterparties: dict[str, dict]
+    payroll: dict
+    cards: list[dict]
+    credits: list[dict]
+    deposits: list[dict]
     failure: bool = False
 
 
@@ -351,7 +396,25 @@ def register_bank_session(session: str) -> DemoBank:
     with SESSION_LOCK:
         bank = SESSION_BANKS.get(session)
         if bank is None:
-            bank = DemoBank(ACCOUNT.copy(), [row.copy() for row in OPERATIONS], [row.copy() for row in PAYMENTS])
+            mutable_accounts = list(deepcopy(OTHER_ACCOUNTS))
+            mutable_operations = {
+                key: list(entries) for key, entries in deepcopy(OTHER_OPERATIONS).items()
+            }
+            mutable_payroll = deepcopy(PAYROLL)
+            mutable_payroll["employees"] = list(mutable_payroll["employees"])
+            mutable_payroll["certificates"] = list(mutable_payroll["certificates"])
+            bank = DemoBank(
+                account=deepcopy(ACCOUNT),
+                operations=list(deepcopy(OPERATIONS)),
+                payments=list(deepcopy(PAYMENTS)),
+                other_accounts=mutable_accounts,
+                other_operations=mutable_operations,
+                counterparties=deepcopy(COUNTERPARTIES),
+                payroll=mutable_payroll,
+                cards=list(deepcopy(CARDS)),
+                credits=list(deepcopy(CREDIT_LINES)),
+                deposits=list(deepcopy(DEPOSITS)),
+            )
             SESSION_BANKS[session] = bank
         SESSION_BANKS.move_to_end(session)
         if len(SESSION_BANKS) > 512:
@@ -404,27 +467,30 @@ def get_bank_state() -> dict:
     _guard()
     bank = _session_bank()
     with LOCK:
+        salary_project_info = deepcopy(bank.payroll["salary_project_info"])
+        salary_project_info["employees"] = len(bank.payroll["employees"])
         return {
             "account": bank.account.copy(),
-            "accounts": [item.copy() for item in (bank.account, *OTHER_ACCOUNTS)],
+            "accounts": [item.copy() for item in (bank.account, *bank.other_accounts)],
             "operations": [item.copy() for item in bank.operations],
-            "other_operations": {key: [item.copy() for item in entries] for key, entries in OTHER_OPERATIONS.items()},
+            "other_operations": deepcopy(bank.other_operations),
             "currency_rates": [item.copy() for item in DEMO_RATES],
             "payments": [_payment_view(item) for item in bank.payments],
-            "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
+            "counterparties": [item.copy() for item in bank.counterparties.values()],
             "payroll": {
-                **{key: value for key, value in PAYROLL.items() if key not in ("employees", "certificates", "salary_project_info")},
-                "employees": [item.copy() for item in PAYROLL_EMPLOYEES],
-                "certificates": [item.copy() for item in PAYROLL["certificates"]],
-                "salary_project_info": PAYROLL["salary_project_info"].copy(),
+                **{key: deepcopy(value) for key, value in bank.payroll.items()
+                   if key not in ("employees", "certificates", "salary_project_info")},
+                "employees": deepcopy(bank.payroll["employees"]),
+                "certificates": deepcopy(bank.payroll["certificates"]),
+                "salary_project_info": salary_project_info,
             },
             "products": [item.copy() for item in PRODUCTS],
             "payment_types": [item.copy() for item in PAYMENT_TYPES],
-            "credits": [item.copy() for item in CREDIT_LINES],
+            "credits": deepcopy(bank.credits),
             "credit_offers": [item.copy() for item in CREDIT_OFFERS],
-            "deposits": [item.copy() for item in DEPOSITS],
+            "deposits": deepcopy(bank.deposits),
             "deposit_offers": [item.copy() for item in DEPOSIT_OFFERS],
-            "cards": [item.copy() for item in CARDS],
+            "cards": deepcopy(bank.cards),
             "organization": ORGANIZATION.copy(),
         }
 
@@ -471,8 +537,13 @@ def find_counterparty(name: str) -> dict | None:
     _guard()
     key = name.casefold().strip().removeprefix("ооо ").strip(" «»\".?!")
     key = COUNTERPARTY_FORMS.get(key, key)
-    for alias, counterparty in COUNTERPARTIES.items():
-        if key in (alias, counterparty["unp"].casefold()):
+    normalized_key = re.sub(r"[^а-яёa-z0-9]+", "", key)
+    for alias, counterparty in _session_bank().counterparties.items():
+        normalized_name = re.sub(
+            r"[^а-яёa-z0-9]+", "",
+            counterparty["name"].casefold().removeprefix("ооо ").strip(" «»\".?!"),
+        )
+        if normalized_key in (alias, normalized_name) or key == counterparty["unp"].casefold():
             record("counterparty.lookup", result="found")
             return counterparty.copy()
     record("counterparty.lookup", result="not_found")
@@ -480,11 +551,14 @@ def find_counterparty(name: str) -> dict | None:
 
 
 def counterparty_in_message(message: str) -> str | None:
-    words = re.findall(r"demo-unp-[0-9]+|[а-яё]+", message.casefold())
+    text = message.casefold()
+    words = re.findall(r"demo-unp-[0-9]+|[а-яё]+", text)
     names = {COUNTERPARTY_FORMS.get(word, word) for word in words}
+    bank = _session_bank()
     matches = [
-        alias for alias, item in COUNTERPARTIES.items()
+        alias for alias, item in bank.counterparties.items()
         if alias in names or item["unp"].casefold() in names
+        or item["name"].casefold() in text
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -614,6 +688,10 @@ def confirm_payment(payment_id: str) -> dict:
         bank.account["balance_minor"] -= amount
         bank.operations.insert(0, operation)
         payment["status"] = "completed"
+        if payment.get("payroll_registry"):
+            bank.payroll["status"] = "completed"
+            bank.payroll["completed_at"] = operation["date"]
+            record("payroll.registry", result="completed", payment_id=payment_id, amount_minor=amount)
         return payment.copy()
 
 
@@ -626,7 +704,305 @@ def cancel_payment(payment_id: str) -> dict:
         if payment["status"] != "cancelled":
             record("payment.cancel", result="cancelled", payment_id=payment_id)
         payment["status"] = "cancelled"
+        if payment.get("payroll_registry") and _session_bank().payroll["status"] == "awaiting":
+            _session_bank().payroll["status"] = "draft"
+            _session_bank().payroll.pop("payment_id", None)
         return payment.copy()
+
+
+def _account(reference: str) -> dict:
+    bank = _session_bank()
+    account = next((item for item in (bank.account, *bank.other_accounts)
+                    if item["reference"] == reference), None)
+    if account is None:
+        raise PaymentError(404, "Счёт не найден.")
+    return account
+
+
+def _rate(currency: str, *, sell: bool) -> Decimal:
+    if currency == "BYN":
+        return Decimal("1")
+    rate = next((item for item in DEMO_RATES if item["currency"] == currency), None)
+    if rate is None:
+        raise PaymentError(422, "Для этой валюты нет демонстрационного курса.")
+    value = Decimal((rate["sell"] if sell else rate["buy"]).replace(",", "."))
+    return value / Decimal(rate["units"])
+
+
+def _convert_minor(amount_minor: int, from_currency: str, to_currency: str) -> tuple[int, str]:
+    if from_currency == to_currency:
+        return amount_minor, "1:1"
+    if from_currency == "BYN":
+        byn_minor = Decimal(amount_minor)
+    else:
+        byn_minor = Decimal(amount_minor) * _rate(from_currency, sell=False)
+    if to_currency == "BYN":
+        result = byn_minor
+    else:
+        result = byn_minor / _rate(to_currency, sell=True)
+    received = int(result.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    effective_rate = (Decimal(received) / Decimal(amount_minor)).quantize(
+        Decimal("0.000001"), rounding=ROUND_HALF_UP
+    )
+    return received, f"1 {from_currency} = {effective_rate} {to_currency}"
+
+
+def transfer_between_accounts(from_reference: str, to_reference: str, amount_minor: int) -> dict:
+    _guard()
+    if amount_minor <= 0:
+        raise PaymentError(422, "Укажите положительную сумму перевода.")
+    with LOCK:
+        source = _account(from_reference)
+        destination = _account(to_reference)
+        if source is destination:
+            raise PaymentError(422, "Выберите разные счета.")
+        record("account.transfer.balance.check",
+               result="insufficient" if source["balance_minor"] < amount_minor else "sufficient",
+               from_reference=from_reference)
+        if source["balance_minor"] < amount_minor:
+            raise PaymentError(409, f"На счёте доступно {source['balance_minor'] / 100:.2f} {source['currency']}.")
+        received, rate = _convert_minor(amount_minor, source["currency"], destination["currency"])
+        transfer_id = uuid.uuid4().hex[:12]
+        date_value = _bank_date()
+        source_operation = {
+            "date": date_value, "name": "Перевод на " + to_reference,
+            "purpose": "Перевод между своими счетами", "category": "Перевод между счетами",
+            "amount_minor": -amount_minor, "transfer_id": transfer_id,
+        }
+        destination_operation = {
+            "date": date_value, "name": "Перевод с " + from_reference,
+            "purpose": "Зачисление между своими счетами", "category": "Перевод между счетами",
+            "amount_minor": received, "transfer_id": transfer_id,
+        }
+        record("account.transfer", result="completed", from_reference=from_reference,
+               to_reference=to_reference, amount_minor=amount_minor, received_minor=received)
+        source["balance_minor"] -= amount_minor
+        destination["balance_minor"] += received
+        _operations_for(source).insert(0, source_operation)
+        _operations_for(destination).insert(0, destination_operation)
+        return {
+            "transfer_id": transfer_id, "from_reference": from_reference, "to_reference": to_reference,
+            "amount_minor": amount_minor, "received_minor": received, "rate": rate,
+        }
+
+
+def _operations_for(account: dict) -> list[dict]:
+    bank = _session_bank()
+    if account["reference"] == bank.account["reference"]:
+        return bank.operations
+    entries = bank.other_operations.setdefault(account["reference"], [])
+    if not isinstance(entries, list):
+        entries = list(entries)
+        bank.other_operations[account["reference"]] = entries
+    return entries
+
+
+def add_employee(employee: dict) -> dict:
+    bank = _session_bank()
+    with LOCK:
+        if bank.payroll["status"] == "awaiting":
+            raise PaymentError(409, "Нельзя менять сотрудников, пока реестр ожидает подписи.")
+        if bank.payroll["status"] == "completed":
+            number = int(bank.payroll["registry"].split("№")[-1].strip()) + 1
+            bank.payroll["registry"] = f"Реестр № {number}"
+            bank.payroll["status"] = "draft"
+            bank.payroll.pop("payment_id", None)
+            bank.payroll.pop("completed_at", None)
+        number = max((item["number"] for item in bank.payroll["employees"]), default=0) + 1
+        item = {
+            **employee,
+            "id": f"EMP-{number:03}",
+            "number": number,
+            "amount_minor": employee["base_minor"] + employee["bonus_minor"] - employee["deduction_minor"],
+        }
+        bank.payroll["employees"].append(item)
+        record("payroll.employee", result="added", employee_id=item["id"])
+        return deepcopy(item)
+
+
+def update_employee(employee_id: str, fields: dict) -> dict:
+    bank = _session_bank()
+    with LOCK:
+        if bank.payroll["status"] == "awaiting":
+            raise PaymentError(409, "Нельзя менять сотрудников, пока реестр ожидает подписи.")
+        employee = next((item for item in bank.payroll["employees"] if item["id"] == employee_id), None)
+        if employee is None:
+            raise PaymentError(404, "Сотрудник не найден.")
+        if bank.payroll["status"] == "completed":
+            number = int(bank.payroll["registry"].split("№")[-1].strip()) + 1
+            bank.payroll["registry"] = f"Реестр № {number}"
+            bank.payroll["status"] = "draft"
+            bank.payroll.pop("payment_id", None)
+            bank.payroll.pop("completed_at", None)
+        employee.update(fields)
+        employee["amount_minor"] = employee["base_minor"] + employee["bonus_minor"] - employee["deduction_minor"]
+        record("payroll.employee", result="updated", employee_id=employee_id)
+        return deepcopy(employee)
+
+
+def submit_payroll_registry() -> dict:
+    _guard()
+    bank = _session_bank()
+    with LOCK:
+        if bank.payroll["status"] == "awaiting":
+            existing = next((item for item in bank.payments if item["id"] == bank.payroll.get("payment_id")), None)
+            if existing:
+                return _payment_view(existing)
+        if bank.payroll["status"] == "completed":
+            raise PaymentError(409, "Этот реестр уже выплачен. Измените список сотрудников для нового реестра.")
+        employees = [item for item in bank.payroll["employees"] if item["included"]]
+        amount = sum(item["amount_minor"] for item in employees)
+        if not employees or amount <= 0:
+            raise PaymentError(409, "В реестре нет сотрудников с положительной суммой к выплате.")
+        _check_funds(amount)
+        registry = bank.payroll["registry"]
+        counterparty = {
+            "name": "Зарплатный реестр", "reference": "DEMO-BYN-0012",
+            "unp": "DEMO-UNP-012", "bic": "DEMO-BIC", "category": "Зарплата",
+        }
+        stored = _insert_draft({
+            **counterparty,
+            "amount_minor": amount,
+            "purpose": f"Выплата заработной платы по реестру № {registry.split('№')[-1].strip()}",
+            "payroll_registry": True,
+        }, "awaiting")
+        stored["payroll_registry"] = True
+        bank.payroll["status"] = "awaiting"
+        bank.payroll["payment_id"] = stored["id"]
+        record("payroll.registry", result="awaiting", payment_id=stored["id"],
+               employee_count=len(employees), amount_minor=amount)
+        return _payment_view(stored)
+
+
+def order_payroll_certificate(kind: str) -> dict:
+    bank = _session_bank()
+    if kind not in ("tax", "fund"):
+        raise PaymentError(422, "Выберите справку налоговой или ФСЗН.")
+    with LOCK:
+        sequence = len(bank.payroll["certificates"]) + 1
+        title = ("Об исполнении налоговых обязательств" if kind == "tax"
+                 else "Об отсутствии обязательств перед Фондом")
+        issued = _bank_date()
+        certificate = {
+            "id": f"DEMO-CERT-{sequence:03}", "title": title,
+            "document": f"DEMO-{kind.upper()}-{sequence:03}", "issued": issued,
+            "valid_until": (date.fromisoformat(issued) + timedelta(days=90)).isoformat(),
+            "status": "Заказана",
+        }
+        bank.payroll["certificates"].insert(0, certificate)
+        record("payroll.certificate", result="ordered", certificate_id=certificate["id"], kind=kind)
+        return deepcopy(certificate)
+
+
+def add_counterparty(counterparty: dict) -> dict:
+    bank = _session_bank()
+    key = re.sub(r"[^а-яёa-z0-9]+", "", counterparty["name"].casefold().removeprefix("ооо "))
+    with LOCK:
+        if any(item["unp"] == counterparty["unp"] or item["reference"] == counterparty["reference"]
+               for item in bank.counterparties.values()):
+            raise PaymentError(409, "Контрагент с таким УНП или счётом уже есть в справочнике.")
+        if key in bank.counterparties:
+            raise PaymentError(409, "Такой контрагент уже есть в справочнике.")
+        item = {
+            **counterparty,
+            "contact": counterparty.get("contact", "Контактное лицо DEMO"),
+            "phone": counterparty.get("phone", "+375 (17) 200-00-00"),
+            "address": counterparty.get("address", "г. Минск, ул. Демонстрационная, 1"),
+            "contract": counterparty.get("contract", "Договор DEMO"),
+            "status": "Активный",
+            "since": _bank_date(),
+        }
+        bank.counterparties[key] = item
+        record("counterparty.created", result="added", unp=item["unp"])
+        return deepcopy(item)
+
+
+def toggle_card(card_id: str) -> dict:
+    bank = _session_bank()
+    with LOCK:
+        card = next((item for item in bank.cards if item["id"] == card_id), None)
+        if card is None:
+            raise PaymentError(404, "Карта не найдена.")
+        card["status"] = "Заблокирована" if card["status"] == "Активна" else "Активна"
+        record("card.status", result=card["status"].casefold(), card_id=card_id)
+        return deepcopy(card)
+
+
+def update_card_limit(card_id: str, limit_minor: int) -> dict:
+    bank = _session_bank()
+    if limit_minor < 0:
+        raise PaymentError(422, "Лимит не может быть отрицательным.")
+    with LOCK:
+        card = next((item for item in bank.cards if item["id"] == card_id), None)
+        if card is None:
+            raise PaymentError(404, "Карта не найдена.")
+        card["limit_minor"] = limit_minor
+        record("card.limit", result="updated", card_id=card_id, limit_minor=limit_minor)
+        return deepcopy(card)
+
+
+def pay_credit(credit_id: str, amount_minor: int | None = None) -> dict:
+    _guard()
+    bank = _session_bank()
+    with LOCK:
+        credit = next((item for item in bank.credits if item["id"] == credit_id), None)
+        if credit is None:
+            raise PaymentError(404, "Кредит не найден.")
+        if credit["status"] != "Действующий":
+            raise PaymentError(409, "Этот кредит уже погашен.")
+        amount = min(credit["next_payment_minor"], credit["outstanding_minor"]) if amount_minor is None else amount_minor
+        if amount <= 0 or amount > credit["outstanding_minor"]:
+            raise PaymentError(422, "Укажите сумму больше нуля и не больше остатка кредита.")
+        _check_funds(amount)
+        record("credit.payment", result="completed", credit_id=credit_id, amount_minor=amount)
+        credit["outstanding_minor"] -= amount
+        bank.account["balance_minor"] -= amount
+        credit["status"] = "Погашен" if credit["outstanding_minor"] == 0 else credit["status"]
+        operation = {
+            "date": _bank_date(), "name": credit["product"],
+            "purpose": "Погашение кредита " + credit_id, "category": "Кредиты", "amount_minor": -amount,
+        }
+        bank.operations.insert(0, operation)
+        return deepcopy(credit)
+
+
+def create_deposit(offer_id: str, amount_minor: int) -> dict:
+    _guard()
+    bank = _session_bank()
+    offer = next((item for item in DEPOSIT_OFFERS if item["id"] == offer_id), None)
+    if offer is None:
+        raise PaymentError(404, "Программа депозита не найдена.")
+    minimums = {"stable": 500000, "flexible": 100000, "partner": 2000000, "savings": 50000}
+    if amount_minor < minimums[offer_id]:
+        raise PaymentError(422, "Сумма меньше минимальной для выбранной программы.")
+    with LOCK:
+        _check_funds(amount_minor)
+        opened = date.fromisoformat(_bank_date())
+        term_months = {"stable": 6, "flexible": 3, "partner": 6, "savings": 12}[offer_id]
+        maturity_month = opened.month - 1 + term_months
+        maturity_year = opened.year + maturity_month // 12
+        maturity_month = maturity_month % 12 + 1
+        maturity_day = min(opened.day, monthrange(maturity_year, maturity_month)[1])
+        sequence = len(bank.deposits) + 1
+        rate = Decimal(offer["rate"].split("%")[0].replace(",", "."))
+        interest = int((Decimal(amount_minor) * rate * term_months / Decimal(1200)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        deposit = {
+            "id": f"DEP-{opened.year}-{sequence:03}", "product": "Депозит " + offer["title"],
+            "amount_minor": amount_minor, "rate": offer["rate"], "opened": opened.isoformat(),
+            "maturity": date(maturity_year, maturity_month, maturity_day).isoformat(),
+            "interest_minor": interest, "status": "Действующий",
+            "auto_renewal": "Да" if offer_id == "partner" else "Нет",
+            "reference": f"DEMO-DEP-{sequence:03}",
+        }
+        record("deposit.open", result="completed", deposit_id=deposit["id"], amount_minor=amount_minor)
+        bank.account["balance_minor"] -= amount_minor
+        bank.deposits.insert(0, deposit)
+        bank.operations.insert(0, {
+            "date": opened.isoformat(), "name": deposit["product"],
+            "purpose": "Открытие депозита " + deposit["reference"],
+            "category": "Депозиты", "amount_minor": -amount_minor,
+        })
+        return deepcopy(deposit)
 
 
 def format_amount(amount_minor: int) -> str:
