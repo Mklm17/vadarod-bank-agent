@@ -1,10 +1,8 @@
 """Выбор банковского инструмента по обезличенному запросу."""
 
-import hmac
 import json
 import os
 import re
-import secrets
 from contextvars import ContextVar
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -28,17 +26,29 @@ TOOL_DESCRIPTIONS = {
     "find_payment": "Найти самый последний платёж указанному контрагенту.",
     "prepare_payment": "Начать подготовку поручения и уточнить недостающие поля. Инструмент не проводит платёж.",
     "accounts": "Показать счета и их реквизиты.",
-    "payment_status": "Найти платёжные поручения по номеру или состоянию.",
+    "payment_status": "Проверить состояние существующего поручения: подтверждено ли, проведено ли, ждёт ли подписи.",
     "counterparties": "Посмотреть справочник или реквизиты контрагента.",
     "currency_rates": "Посмотреть курсы валют.",
     "summary": "Посчитать поступления, списания и чистый поток за период.",
+    "compare_periods": "Сопоставить поступления и расходы двух периодов.",
+    "top_expenses": "Найти категории или контрагентов, по которым было больше всего расходов за период.",
     "operation_lookup": "Найти конкретное списание или поступление по точной сумме и узнать его назначение или участника.",
     "clarify": "Запросить уточнение, если намерение неясно или относится к другой теме.",
+}
+CLARIFICATION_FIELDS = ("period", "direction", "counterparty", "amount", "purpose", "operation_or_document", "task")
+DIRECTIONS = ("incoming", "outgoing", "both")
+TOOL_FIELDS = {
+    "clarify": {"focus": CLARIFICATION_FIELDS},
+    "statement": {"direction": DIRECTIONS},
+    "operation_lookup": {"direction": DIRECTIONS},
 }
 TOOLS = [
     {"type": "function", "function": {
         "name": name, "description": description,
-        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        "parameters": {"type": "object", "properties": {
+            key: {"type": "string", "enum": values}
+            for key, values in TOOL_FIELDS.get(name, {}).items()
+        }, "additionalProperties": False},
     }}
     for name, description in TOOL_DESCRIPTIONS.items()
 ]
@@ -48,14 +58,14 @@ PUBLIC_WORDS = frozenset("""
     я мы мне нам мой моя мои моим моих у по на за с в из к от о об до для без и или а но не нет
     что чего кто кому кого куда откуда как какой какая какие сколько где когда чем
     хочу нужно надо можно можешь можете покажи посмотри проверь посчитай выясни найди
-    объясни скажи подскажи собери сделай подготовь переведи перечисли отправь сравни
+    объясни скажи подскажи собери сделай подготовь переведи перечисли отправь сравни напиши
     заплатил заплатила потратил потратила списали оплатил оплатила поступило пришло пришли
     ушло двигаются двигались двигалось превысили было были есть всего вместе отдельно
     баланс остаток денег деньги средств средства выручка выручки поступления поступило
     списание списания расход расходы расходов затраты траты по сумме сумма назначение
     платеж платежа платёж платежи банк счета счёта счёту счету выписка выписке выписку
     реквизиты контрагент контрагента получатель получателю получателя поставщик
-    статус подписи проведен проведён подтвержден подтверждён черновик поручение
+    статус подписи проведен проведён подтвержден подтверждён подтверждено ли черновик поручение уже
     перевод перевода последний последние период месяца месяц квартал день дату даты
     итоги сводку сводка отчет отчёт обороты оборот оборотов движения движение денежный поток
     больше меньше между разница различались выросли упали
@@ -81,20 +91,27 @@ SIGNALS = {
     "подготовить": ("подготов", "сформир", "состав", "созда", "оформ", "сдела", "черновик"),
     "перевести": ("перевед", "перевес", "перевод", "отправ"),
     "повторить": ("повтор", "ещё", "еще"),
-    "статус": ("статус", "подписи", "отменён", "проведён"),
+    "статус": ("статус", "подписи", "отменён", "проведён", "подтвержден", "подтверждён"),
     "контрагент": ("контрагент", "поставщик", "получател"),
     "курс валют": ("курс", "котировк", "валют"),
     "сколько": ("сколько", "какой", "какая", "какие", "насколько", "хват"),
     "нет": ("не", "нет"),
 }
 SYSTEM_PROMPT = (
-    "Ты выбираешь инструмент помощника банка. Вызови ровно одну функцию и передай {}. "
+    "Ты выбираешь действие помощника бизнес-банка. Вызови ровно один инструмент. "
+    "Учитывай смысл вопроса, продолжение диалога, разговорные слова и ошибки диктовки. "
+    "Аргументы выбирай только из схемы инструмента. Указывай направление, когда оно ясно. "
     "Даты, суммы, имена и реквизиты остаются на сервере. Маркеры обозначают их наличие. "
     "Вопрос о назначении, получателе или отдельной сумме — operation_lookup. "
-    "Поступления, списания или движение денег за период в целом — summary; "
-    "запрос списка строк выписки — statement. "
-    "Просьба подготовить новый платёж — prepare_payment; статус прежнего — payment_status. "
-    "Отрицание, неоднозначное намерение или посторонний запрос — clarify. Не отвечай текстом."
+    "Поступления, списания или движение денег за период в целом — summary. "
+    "«Как двигались деньги за [период]?» и «какими были обороты?» — summary. "
+    "запрос списка строк выписки — statement. Сравнение двух периодов — compare_periods. "
+    "«Кому больше всего заплатил?» — top_expenses. "
+    "Просьба подготовить новый платёж — prepare_payment. «Поручение уже подтверждено?» — payment_status. "
+    "При неоднозначности выбери clarify и одно недостающее поле: period, direction, counterparty, "
+    "amount, purpose, operation_or_document или task. Например, «покажи мои платежи» — operation_or_document, "
+    "«что за списание?» — amount. Для отказа и постороннего запроса используй clarify без аргументов. "
+    "Не выдумывай данные и не отвечай текстом. Подготовка поручения не проводит платёж."
 )
 
 def _intent_prompt(message: str, context: str | None = None) -> str:
@@ -118,6 +135,8 @@ def _intent_prompt(message: str, context: str | None = None) -> str:
             labels.append(label)
     if query_amount(query) is not None:
         labels.insert(0, "указана точная сумма")
+    if re.search(r"(?:№|номер)\s*\d", query):
+        labels.insert(0, "указан номер документа")
     if OPERATION_QUESTION.search(query):
         labels.insert(0, "вопрос о назначении или стороне операции")
     if re.search(r"\b(?:" + "|".join(MONTHS) + r")[а-яё]*\b|\d{4}-\d{2}-\d{2}|\bмесяц\b", query):
@@ -129,7 +148,7 @@ def _intent_prompt(message: str, context: str | None = None) -> str:
     return " ".join(labels[:48])
 
 
-def choose_bank_tool(message: str, context: str | None = None) -> str | None:
+def choose_bank_tool(message: str, context: str | None = None, *, arguments: dict | None = None) -> str | None:
     prompt = _intent_prompt(message, context)
     if not prompt:
         return None
@@ -141,77 +160,21 @@ def choose_bank_tool(message: str, context: str | None = None) -> str | None:
         if len(calls) != 1 or calls[0]["type"] != "function":
             raise ValueError
         function = calls[0]["function"]
-        if function["name"] not in TOOL_DESCRIPTIONS or json.loads(function["arguments"]) != {}:
+        name = function["name"]
+        supplied = json.loads(function["arguments"])
+        allowed = TOOL_FIELDS.get(name, {})
+        if name not in TOOL_DESCRIPTIONS or not isinstance(supplied, dict) or any(
+            key not in allowed or value not in allowed[key] for key, value in supplied.items()
+        ):
             raise ValueError
     except (ValueError, KeyError, TypeError, IndexError):
         if result is not None:
             MODEL_STATUS.set("unavailable")
         return None
     MODEL_STATUS.set("responded")
-    return function["name"]
-
-
-def assess_payment_evidence(document: dict | None, debit: dict | None) -> str | None:
-    if not os.environ.get("OPENROUTER_API_KEY", "").strip():
-        return None
-    salt = secrets.token_bytes(32)
-
-    def tag(field: str, value: str) -> str:
-        return hmac.digest(salt, f"{field}\0{value}".encode("utf-8"), "sha256").hex()[:32]
-
-    evidence = []
-    for source, row in (("document", document), ("ledger_debit", debit)):
-        if row is None:
-            continue
-        document_id = row.get("id") if source == "document" else row.get("payment_id")
-        evidence.append({
-            "source": source,
-            "state": row["status"] if source == "document" else "posted",
-            "document_tag": tag("document", str(document_id)) if document_id else None,
-            "recipient_tag": tag("recipient", row["name"].casefold().strip()),
-            "amount_tag": tag("amount", str(abs(row["amount_minor"]))),
-            "purpose_tag": tag("purpose", " ".join(row["purpose"].casefold().split())),
-            "date_tag": tag("date", row["date"]),
-        })
-
-    conclusions = ("settled", "awaiting", "draft", "cancelled", "document_only", "conflict")
-    result = _complete(
-        "Сопоставь обезличенные доказательства. Списанию в выписке соответствует settled, "
-        "если поручение отсутствует или completed и его document_tag, recipient_tag, amount_tag и "
-        "purpose_tag совпадают. Если есть обе записи и статус или эти метки расходятся, верни conflict. "
-        "Если есть только поручение, верни его состояние awaiting/draft/cancelled либо document_only "
-        "для completed. Хэши сравнивай только на равенство.",
-        json.dumps(evidence, ensure_ascii=True),
-        "bank_payment_evidence",
-        {"conclusion": {"type": "string", "enum": conclusions}},
-        64,
-        0,
-    )
-    conclusion = result.get("conclusion") if result else None
-    return conclusion if conclusion in conclusions else None
-
-
-def _complete(
-    system: str, prompt: str, schema: str, properties: dict, max_tokens: int, temperature: float
-) -> dict | None:
-    response = _completion(system, prompt, {"response_format": {
-        "type": "json_schema",
-        "json_schema": {
-            "name": schema, "strict": True,
-            "schema": {"type": "object", "properties": properties,
-                       "required": list(properties), "additionalProperties": False},
-        },
-    }}, max_tokens, temperature)
-    try:
-        result = json.loads(response["content"])
-        if isinstance(result, dict):
-            MODEL_STATUS.set("responded")
-            return result
-    except (ValueError, KeyError, TypeError):
-        pass
-    if response is not None:
-        MODEL_STATUS.set("unavailable")
-    return None
+    if arguments is not None:
+        arguments.update(supplied)
+    return name
 
 
 def _completion(

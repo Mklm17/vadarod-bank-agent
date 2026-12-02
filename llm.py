@@ -8,10 +8,13 @@ from assistant_data import (
     OPERATION_QUESTION,
     STATUS_NAMES,
     ListedBankItem,
+    OperationFilters,
+    compare_statement_periods,
     forecast_reply,
     query_amount,
     read_account_data,
     statement_summary,
+    top_statement_expenses,
 )
 from bank_mock import (
     EXPENSE_CATEGORIES,
@@ -142,6 +145,8 @@ def payment_conversation(
         return None
     elif re.fullmatch(r"(?:отмена|отмени подготовку(?: платежа)?|не (?:готовь|делай) плат[её]ж)[.?!]?", message, re.IGNORECASE):
         return "Подготовка платежа отменена.", [], None, None
+    elif re.match(r"^(?:как|сколько|какие?|какими|покажи|что|когда|где|сравни|посчитай)\b", message, re.IGNORECASE):
+        return None
 
     details = message.strip().rstrip(".?!")
     purpose_match = PAYMENT_PURPOSE.search(details)
@@ -164,7 +169,7 @@ def payment_conversation(
         r"^(?:для\s+|по\s+|получатель\s*:?\s+)?(?:компани[иея]\s+)?|\s+(?:на(?: сумму)?|сумма)$", "", details,
         flags=re.IGNORECASE,
     ).strip(" ,:")
-    if recipient_text.casefold() in ("на", "на сумму", "сумма", "сумма:"):
+    if recipient_text.casefold() in ("на", "на сумму", "сумма", "сумма:", "денег", "деньги", "средства"):
         recipient_text = ""
     alias = find_counterparty(recipient_text) if recipient_text and (start or not previous.recipient) else None
     if not start and not amount_match and purpose == previous.purpose and not alias:
@@ -181,11 +186,12 @@ def payment_conversation(
     if unsupported:
         return "В демобанке поручения создаются в BYN. Какую сумму в BYN указать?", [], None, updated
     if not recipient:
-        return "Кому заплатить? Напишите название компании или УНП.", [], None, updated
+        return "Кому заплатить? Напишите название компании или УНП.", ["Для поручения нужен получатель из справочника."], None, updated
     if amount is None:
-        return "Какую сумму в BYN перевести?", [], None, updated
+        return "Какую сумму в BYN перевести?", ["Получатель определён. Для расчёта и проверки остатка нужна сумма."], None, updated
     if not purpose:
-        return "Что указать в назначении? Например, «за упаковку» или «назначение: оплата счёта № 42».", [], None, updated
+        return ("Что указать в назначении? Например, «за упаковку» или «назначение: оплата счёта № 42».",
+                ["Назначение входит в обязательные реквизиты поручения."], None, updated)
     counterparty = alias or find_counterparty(recipient)
     if counterparty is None:
         return "Укажите получателя из справочника или его УНП.", [], None, PaymentInput(None, amount, purpose)
@@ -319,7 +325,9 @@ def _statement_reply(bank: dict) -> str:
 
 def reply_to(
     message: str, tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
+    *, tool_args: dict | None = None, operation_state: list[OperationFilters] | None = None,
 ) -> tuple[str, list[str], dict | None]:
+    tool_args = tool_args or {}
     query = message.casefold()
     if "где" in query:
         if "выписк" in query:
@@ -352,10 +360,17 @@ def reply_to(
     if tool == "summary":
         reply, steps = statement_summary(query)
         return reply, steps, None
+    if tool == "compare_periods":
+        reply, steps = compare_statement_periods(query)
+        return reply, steps, None
+    if tool == "top_expenses":
+        reply, steps = top_statement_expenses(query)
+        return reply, steps, None
     if tool == "operation_lookup":
         if query_amount(query) is None:
             return "На какую сумму была операция? Если помните дату, укажите её тоже.", [], None
-        data = read_account_data(query, "operations", listed_items=listed_items)
+        data = read_account_data(query, "operations", listed_items=listed_items, operation_state=operation_state,
+                                 direction_hint=tool_args.get("direction"))
         if data:
             reply, steps = data
             return reply, steps, None
@@ -370,7 +385,8 @@ def reply_to(
         if data:
             reply, steps = data
             return reply, steps, None
-    data = read_account_data(query, tool, listed_items=listed_items)
+    data = read_account_data(query, tool, listed_items=listed_items, operation_state=operation_state,
+                             direction_hint=tool_args.get("direction"))
     if data:
         reply, steps = data
         return reply, steps, None
@@ -423,25 +439,44 @@ def reply_to(
                 "по категориям расходов."
             )
     if not replies:
-        return ("Не понял запрос. Уточните, что нужно: остаток, выписка или платёж.", [], None)
+        if expense_query:
+            return "Ищем конкретное списание или считаем расходы за период? Укажите сумму или период.", [], None
+        focus = tool_args.get("focus")
+        questions = {
+            "period": "За какой период нужны данные?",
+            "direction": "Нужны поступления, списания или все операции?",
+            "counterparty": "По какому получателю или контрагенту проверить операции? Укажите название или УНП.",
+            "amount": "На какую сумму была операция? Если помните дату, укажите её тоже.",
+            "purpose": "Какое назначение платежа нужно проверить?",
+            "operation_or_document": "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?",
+        }
+        if focus in questions:
+            return questions[focus], ["Для этого запроса нужно уточнить один параметр."], None
+        if re.search(r"\b(?:покажи|найди|проверь|что)\b.*\b(?:за|в)\s+", query):
+            return "Что показать за этот период: список операций или сводку поступлений и списаний?", [], None
+        return ("Не понял запрос. Уточните, что именно хотите узнать: счета, операции, "
+                "поручения, контрагентов или курсы.", [], None)
     return "\n".join(replies), steps, None
 
 
 def banking_turn(
     message: str, context_tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
+    *, operation_state: list[OperationFilters] | None = None,
 ) -> tuple[str, list[str], dict | None, PaymentInput | None]:
     query = message.casefold()
+    categorized_total = "сколько" in query and bool(_expense_categories(query))
     if OPERATION_QUESTION.search(query) or (
         query_amount(query) is not None and re.search(r"выписк|списан|операци|плат[её]ж", query)
-    ) or re.search(r"^покажи\s+(?:все\s+)?(?:операции|выписку|поручения на подписи)\b", query):
-        reply, steps, payment = reply_to(message, listed_items=listed_items)
+    ) or categorized_total or re.search(r"^покажи\s+(?:все\s+)?(?:операции|выписку|поручения на подписи)\b", query):
+        reply, steps, payment = reply_to(message, listed_items=listed_items, operation_state=operation_state)
         return reply, steps, payment, None
-    tool = choose_bank_tool(message, context_tool)
+    arguments: dict = {}
+    tool = choose_bank_tool(message, context_tool, arguments=arguments)
     if tool == "prepare_payment":
         if re.search(r"\bне\s+(?:надо|нужно|хочу|создавай|делай|переводи|готовь)", query):
             return "Понял. Поручение не подготовлено.", [], None, None
         return "Кому заплатить? Напишите название компании или УНП.", [], None, PaymentInput()
-    reply, steps, payment = reply_to(message, tool, listed_items)
+    reply, steps, payment = reply_to(message, tool, listed_items, tool_args=arguments, operation_state=operation_state)
     if tool and tool != "clarify":
         steps = ["OpenRouter выбрал инструмент по обезличенному вопросу.", *steps]
     return reply, steps, payment, None

@@ -154,6 +154,8 @@ activemq-data/
 .env.*
 !.env.example
 .envrc
+.voice-model/
+.ocr-model/
 .venv
 env/
 venv/

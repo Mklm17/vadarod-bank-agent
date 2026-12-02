@@ -768,7 +768,7 @@ REACTIONS = (
         r"повтор\w* (?:последн\w* )?плат", r"повторить платёж", r"повтор платежа",
     ), _answer_repeat_payment),
     Reaction("operations", "totals", (
-        r"итог\w* (?:по )?выписк", r"оборот\w*", r"сальдо",
+        r"итог\w* (?:по )?выписк", r"оборот\w* (?:по )?(?:счёт|счет|выписк|денежн)", r"сальдо",
         r"сколько (?:поступило|пришло).*(?:списано|ушло)",
         r"сколько (?:поступило|пришло|списано|ушло) (?:за|по) (?:выписк|счёт|счет|период|месяц)",
         r"поступления и списания", r"итого (?:по )?выписк",
@@ -844,6 +844,8 @@ def answer(query: str) -> tuple[str, list[str]] | None:
     """Ответ по базе знаний или None, если запрос не про функции кабинета."""
     text = query.casefold()
     for reaction in REACTIONS:
+        if reaction.section == "operations" and reaction.function == "expenses" and counterparty_in_message(text):
+            continue
         if any(re.search(pattern, text) for pattern in reaction.patterns):
             reply, steps = reaction.handler(get_bank_state(), text)
             title = next(item["title"] for item in SECTIONS if item["id"] == reaction.section)

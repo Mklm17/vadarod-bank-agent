@@ -2,10 +2,13 @@
 
 import re
 from calendar import monthrange
+from collections import OrderedDict
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from threading import Lock
 
-from audit import record
+from audit import SESSION, record
 from demo_history import demo_counterparties, generate_history
 
 ACCOUNT = {
@@ -270,7 +273,6 @@ PAYMENTS = [
 
 LOCK = Lock()
 
-FAILURE = {"enabled": False}
 
 COUNTERPARTIES = {
     "принтком": {"name": "ООО «Принтком»", "reference": "DEMO-BYN-7340",
@@ -304,6 +306,15 @@ COUNTERPARTY_FORMS = {
     "принткому": "принтком", "принткома": "принтком",
     "кварталу": "квартал", "квартала": "квартал",
     "модулю": "модуль", "модуля": "модуль",
+    "демокурьеру": "демокурьер", "демокурьера": "демокурьер",
+    "демопринту": "демопринт", "демопринта": "демопринт",
+    "демотаре": "демотара", "демотары": "демотара",
+    "демолинии": "демолиния", "демолинию": "демолиния",
+    "демоскладу": "демосклад", "демосклада": "демосклад",
+    "демобумаге": "демобумага", "демобумаги": "демобумага",
+    "демосезону": "демосезон", "демосезона": "демосезон",
+    "демотиражу": "демотираж", "демотиража": "демотираж",
+    "демолисту": "демолист", "демолиста": "демолист",
     "имнс": "имнс", "фсзн": "фсзн",
     "рандтрансу": "рандтранс", "рандтранса": "рандтранс",
     "полиграфсервису": "полиграфсервис", "полиграфсервиса": "полиграфсервис",
@@ -323,6 +334,43 @@ PAYMENTS.sort(key=lambda item: item["date"], reverse=True)
 OPERATIONS.sort(key=lambda item: item["date"], reverse=True)
 
 
+@dataclass
+class DemoBank:
+    account: dict
+    operations: list[dict]
+    payments: list[dict]
+    failure: bool = False
+
+
+SESSION_BANKS: OrderedDict[str, DemoBank] = OrderedDict()
+SESSION_LOCK = Lock()
+ACTIVE_BANK: ContextVar[DemoBank | None] = ContextVar("active_bank", default=None)
+
+
+def register_bank_session(session: str) -> DemoBank:
+    with SESSION_LOCK:
+        bank = SESSION_BANKS.get(session)
+        if bank is None:
+            bank = DemoBank(ACCOUNT.copy(), [row.copy() for row in OPERATIONS], [row.copy() for row in PAYMENTS])
+            SESSION_BANKS[session] = bank
+        SESSION_BANKS.move_to_end(session)
+        if len(SESSION_BANKS) > 512:
+            SESSION_BANKS.popitem(last=False)
+        return bank
+
+
+def find_bank_session(session: str) -> DemoBank | None:
+    with SESSION_LOCK:
+        bank = SESSION_BANKS.get(session)
+        if bank is not None:
+            SESSION_BANKS.move_to_end(session)
+        return bank
+
+
+def _session_bank() -> DemoBank:
+    return ACTIVE_BANK.get() or register_bank_session(SESSION.get())
+
+
 class PaymentError(Exception):
     def __init__(self, status_code: int, message: str):
         super().__init__(message)
@@ -337,31 +385,32 @@ class BankUnavailable(PaymentError):
 
 
 def failure_mode() -> bool:
-    return FAILURE["enabled"]
+    return _session_bank().failure
 
 
 def set_failure_mode(enabled: bool) -> bool:
-    FAILURE["enabled"] = enabled
+    _session_bank().failure = enabled
     record("demo.failure_mode", result="enabled" if enabled else "disabled")
     return enabled
 
 
 def _guard() -> None:
-    if FAILURE["enabled"]:
+    if _session_bank().failure:
         record("bank.unavailable", result="error_500")
         raise BankUnavailable()
 
 
 def get_bank_state() -> dict:
     _guard()
+    bank = _session_bank()
     with LOCK:
         return {
-            "account": ACCOUNT.copy(),
-            "accounts": [item.copy() for item in (ACCOUNT, *OTHER_ACCOUNTS)],
-            "operations": [item.copy() for item in OPERATIONS],
+            "account": bank.account.copy(),
+            "accounts": [item.copy() for item in (bank.account, *OTHER_ACCOUNTS)],
+            "operations": [item.copy() for item in bank.operations],
             "other_operations": {key: [item.copy() for item in entries] for key, entries in OTHER_OPERATIONS.items()},
             "currency_rates": [item.copy() for item in DEMO_RATES],
-            "payments": [item.copy() for item in PAYMENTS],
+            "payments": [_payment_view(item) for item in bank.payments],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
             "payroll": {
                 **{key: value for key, value in PAYROLL.items() if key not in ("employees", "certificates", "salary_project_info")},
@@ -390,11 +439,11 @@ def get_monthly_forecast() -> tuple[dict, list[dict], str]:
     ]
     with LOCK:
         record("account.forecast", result="found" if scheduled else "no_scheduled_data")
-        return ACCOUNT.copy(), scheduled, end.isoformat()
+        return _session_bank().account.copy(), scheduled, end.isoformat()
 
 
 def _find_payment(payment_id: str) -> dict:
-    for payment in PAYMENTS:
+    for payment in _session_bank().payments:
         if payment["id"] == payment_id:
             return payment
     raise PaymentError(404, "Платёжное поручение не найдено.")
@@ -402,6 +451,20 @@ def _find_payment(payment_id: str) -> dict:
 
 def _bank_date() -> str:
     return datetime.now(timezone(timedelta(hours=3))).date().isoformat()
+
+
+def _payment_view(payment: dict) -> dict:
+    result = payment.copy()
+    if payment["status"] in ("awaiting", "draft"):
+        today = date.fromisoformat(_bank_date())
+        first = (today - timedelta(days=3)).isoformat()
+        duplicate = next((row for row in _session_bank().operations if
+                          first <= row["date"] <= today.isoformat()
+                          and row["name"] == payment["name"]
+                          and row["amount_minor"] == -payment["amount_minor"]), None)
+        if duplicate:
+            result["similar_payment_date"] = duplicate["date"]
+    return result
 
 
 def find_counterparty(name: str) -> dict | None:
@@ -430,7 +493,7 @@ def find_latest_outgoing(counterparty: dict) -> dict | None:
     _guard()
     with LOCK:
         operation = next(
-            (item for item in OPERATIONS if item["name"] == counterparty["name"] and item["amount_minor"] < 0),
+            (item for item in _session_bank().operations if item["name"] == counterparty["name"] and item["amount_minor"] < 0),
             None,
         )
         record("operations.search", result="found" if operation else "empty")
@@ -438,21 +501,23 @@ def find_latest_outgoing(counterparty: dict) -> dict | None:
 
 
 def _insert_draft(fields: dict, status: str = "awaiting") -> dict:
+    payments = _session_bank().payments
     draft = {
         **fields,
-        "id": f"{max(int(payment['id']) for payment in PAYMENTS) + 1:03}",
+        "id": f"{max(int(payment['id']) for payment in payments) + 1:03}",
         "date": _bank_date(),
         "status": status,
     }
     record("payment.draft", result=status, payment_id=draft["id"], amount_minor=draft["amount_minor"])
-    PAYMENTS.insert(0, draft)
+    payments.insert(0, draft)
     return draft.copy()
 
 
 def _check_funds(amount: int) -> None:
-    record("account.balance.check", result="insufficient" if amount > ACCOUNT["balance_minor"] else "sufficient")
-    if amount > ACCOUNT["balance_minor"]:
-        raise PaymentError(409, f"На счёте доступно {format_amount(ACCOUNT['balance_minor'])}.")
+    balance = _session_bank().account["balance_minor"]
+    record("account.balance.check", result="insufficient" if amount > balance else "sufficient")
+    if amount > balance:
+        raise PaymentError(409, f"На счёте доступно {format_amount(balance)}.")
 
 
 def _validate_payment(amount: int, purpose: str) -> None:
@@ -477,12 +542,13 @@ def create_payment_draft(
 ) -> tuple[dict, list[str]]:
     _validate_payment(amount, purpose)
     _guard()
+    bank = _session_bank()
     with LOCK:
         steps = []
         if awaiting:
             _check_funds(amount)
-            steps.append(f"Проверен остаток счёта: {format_amount(ACCOUNT['balance_minor'])}.")
-        for payment in PAYMENTS:
+            steps.append(f"Проверен остаток счёта: {format_amount(bank.account['balance_minor'])}.")
+        for payment in bank.payments:
             same_recipient = all(payment[key] == counterparty[key] for key in ("name", "reference", "unp", "bic"))
             if (
                 payment["status"] in ("awaiting", "draft")
@@ -493,11 +559,11 @@ def create_payment_draft(
                 if awaiting and payment["status"] == "draft":
                     _send_to_signature(payment)
                 steps.append("Найдено совпадающее поручение.")
-                return payment.copy(), steps
+                return _payment_view(payment), steps
         stage = "awaiting" if awaiting else "draft"
         draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose}, stage)
         steps.append(f"Создан черновик № {draft['id']}.")
-        return draft, steps
+        return _payment_view(draft), steps
 
 
 def submit_payment(payment_id: str) -> dict:
@@ -519,7 +585,7 @@ def repeat_payment(payment_id: str) -> dict:
         original = _find_payment(payment_id)
         if original["status"] != "completed":
             raise PaymentError(409, "Повторять можно только проведённые платежи.")
-        for payment in PAYMENTS:
+        for payment in _session_bank().payments:
             if payment.get("repeated_from") == payment_id and payment["status"] == "awaiting":
                 return payment.copy()
         return _insert_draft({**original, "repeated_from": payment_id})
@@ -527,6 +593,7 @@ def repeat_payment(payment_id: str) -> dict:
 
 def confirm_payment(payment_id: str) -> dict:
     _guard()
+    bank = _session_bank()
     with LOCK:
         payment = _find_payment(payment_id)
         if payment["status"] == "completed":
@@ -544,8 +611,8 @@ def confirm_payment(payment_id: str) -> dict:
             "payment_id": payment_id,
         }
         record("payment.confirm", result="confirmed", payment_id=payment_id, amount_minor=amount)
-        ACCOUNT["balance_minor"] -= amount
-        OPERATIONS.insert(0, operation)
+        bank.account["balance_minor"] -= amount
+        bank.operations.insert(0, operation)
         payment["status"] = "completed"
         return payment.copy()
 

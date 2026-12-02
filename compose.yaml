@@ -1,0 +1,36 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      VADAROD_PUBLIC: "1"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:?Set OPENROUTER_API_KEY in the server environment}"
+      OPENROUTER_MODEL: "${OPENROUTER_MODEL:-qwen/qwen3-30b-a3b-instruct-2507}"
+    volumes:
+      - audit:/app/var
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      VADAROD_DOMAIN: "${VADAROD_DOMAIN:?Set VADAROD_DOMAIN to the public hostname}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+
+volumes:
+  audit:
+  certificates:
+  caddy_config:
