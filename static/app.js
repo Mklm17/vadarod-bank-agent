@@ -774,6 +774,14 @@ function dataRow(title, meta, value, badge, actions) {
   return row;
 }
 
+function financeRow(row, iconName) {
+  row.classList.add("finance-row");
+  const visual = element("span", "product-3d-icon");
+  visual.append(icon(iconName));
+  row.insertBefore(visual, row.firstChild);
+  return row;
+}
+
 function actionButton(label, handler, variant = "secondary") {
   const button = element("button", "button " + variant, label);
   button.type = "button";
@@ -831,7 +839,7 @@ function renderProducts() {
   fillActionOptions("card_status", bankState.cards ?? [], (row) => row.number + " · " + row.status);
   fillActionOptions("loan_repayment", (bankState.credits ?? []).filter((row) => row.outstanding_minor > 0),
     (row) => row.id + " · " + row.product);
-  document.querySelector("#card-list").replaceChildren(...(bankState.cards ?? []).map((card) =>
+  const cardRows = (bankState.cards ?? []).map((card) =>
     dataRow(
       card.title + " " + card.number,
       card.holder + " · счёт " + card.reference + " · действует до " + card.expires,
@@ -842,8 +850,10 @@ function renderProducts() {
         actionButton("Лимит", () => editCardLimit(card)),
       ),
     )
-  ));
-  document.querySelector("#credit-list").replaceChildren(...(bankState.credits ?? []).map((credit) =>
+  );
+  for (const row of cardRows) financeRow(row, "card");
+  document.querySelector("#card-list").replaceChildren(...cardRows);
+  const creditRows = (bankState.credits ?? []).map((credit) =>
     dataRow(
       credit.product,
       credit.id + " · " + credit.rate + " · до " + formatDate(credit.maturity) + " · " + credit.purpose,
@@ -853,21 +863,29 @@ function renderProducts() {
         ? actionGroup(actionButton("Внести платёж", () => payCreditDialog(credit)))
         : null,
     )
-  ));
-  document.querySelector("#credit-offers").replaceChildren(...(bankState.credit_offers ?? []).map((offer) =>
+  );
+  for (const row of creditRows) financeRow(row, "credit");
+  document.querySelector("#credit-list").replaceChildren(...creditRows);
+  const creditOffers = (bankState.credit_offers ?? []).map((offer) =>
     dataRow(offer.title, offer.limit + " · " + offer.rate + " · " + offer.term + " · " + offer.security + ". " + offer.note)
-  ));
-  document.querySelector("#deposit-list").replaceChildren(...(bankState.deposits ?? []).map((deposit) =>
+  );
+  for (const row of creditOffers) financeRow(row, "invest");
+  document.querySelector("#credit-offers").replaceChildren(...creditOffers);
+  const depositRows = (bankState.deposits ?? []).map((deposit) =>
     dataRow(
       deposit.product,
       deposit.id + " · " + deposit.rate + " · до " + formatDate(deposit.maturity) + " · автопродление: " + deposit.auto_renewal,
       formatAmount(deposit.amount_minor) + " BYN",
       deposit.status,
     )
-  ));
-  document.querySelector("#deposit-offers").replaceChildren(...(bankState.deposit_offers ?? []).map((offer) =>
+  );
+  for (const row of depositRows) financeRow(row, "deposit");
+  document.querySelector("#deposit-list").replaceChildren(...depositRows);
+  const depositOffers = (bankState.deposit_offers ?? []).map((offer) =>
     dataRow(offer.title, offer.min_amount + " · " + offer.rate + " · " + offer.term + " · " + offer.payout + ". " + offer.note)
-  ));
+  );
+  for (const row of depositOffers) financeRow(row, "deposit");
+  document.querySelector("#deposit-offers").replaceChildren(...depositOffers);
 }
 
 function fillActionOptions(type, rows, label) {

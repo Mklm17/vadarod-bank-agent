@@ -12,6 +12,26 @@ from openrouter_intent import _intent_prompt, choose_bank_tool
 
 
 class BankAgentTests(unittest.TestCase):
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_credit_consultation_uses_all_credit_and_account_data(self, _choose):
+        reply = chat(ChatRequest(message="Посоветуй по кредитам и платежам"))
+        self.assertIn("Кредитная консультация", reply.reply)
+        self.assertIn("CR-2026-014", reply.reply)
+        self.assertIn("CR-2025-087", reply.reply)
+        self.assertIn("Итого по действующим кредитам", reply.reply)
+        self.assertIn("Доступные программы", reply.reply)
+        self.assertEqual(reply.sources, ["products"])
+
+    @patch("llm.choose_bank_tool", return_value=None)
+    def test_deposit_consultation_calculates_requested_amount(self, _choose):
+        reply = chat(ChatRequest(message="Куда вложить 10 000 BYN?"))
+        self.assertIn("Консультация по вложениям", reply.reply)
+        self.assertIn("DEP-2026-007", reply.reply)
+        self.assertIn("Расчёт для запрошенной суммы", reply.reply)
+        self.assertIn("Стабильный", reply.reply)
+        self.assertIn("Гибкий", reply.reply)
+        self.assertEqual(reply.sources, ["products"])
+
     def test_statement_position_identifies_operation_without_debit(self):
         conversation = uuid4()
         listing = chat(ChatRequest(message="Покажи все операции в выписке за ноябрь 2026", conversation_id=conversation))
