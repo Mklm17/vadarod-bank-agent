@@ -238,6 +238,10 @@ function showPayment(payment, notice = "") {
     ["Назначение", payment.purpose],
   ]);
   const awaiting = payment.status === "awaiting";
+  if (payment.similar_payment_date) {
+    const warning = "Похожее списание было " + formatDate(payment.similar_payment_date) + ". Проверьте сумму и получателя.";
+    notice = notice ? notice + " " + warning : warning;
+  }
   const draft = payment.status === "draft";
   const completed = payment.status === "completed";
   detailsStatus.textContent = notice || (awaiting ? "Списание произойдёт только после ввода кода из СМС." : "");
@@ -777,11 +781,198 @@ loadBank();
 
 const form = document.querySelector("#chat-form");
 const input = document.querySelector("#message");
-const submit = form.querySelector("button");
+const submit = form.querySelector('button[type="submit"]');
+const microphone = document.querySelector("#chat-microphone");
 const messages = document.querySelector("#messages");
 const status = document.querySelector("#chat-status");
 const prompts = [...document.querySelectorAll(".prompt")];
 const conversationId = crypto.randomUUID();
+let activeRecording = null;
+let voiceBusy = false;
+let documentBusy = false;
+const documentButton = document.querySelector("#chat-document");
+const documentFile = document.querySelector("#chat-document-file");
+const documentReview = document.querySelector("#document-review");
+const documentRecipient = document.querySelector("#document-recipient");
+const documentAmount = document.querySelector("#document-amount");
+const documentPurpose = document.querySelector("#document-purpose");
+const documentText = document.querySelector("#document-text");
+const documentUse = document.querySelector("#document-use");
+documentReview.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+});
+
+async function enableDocuments() {
+  try {
+    const response = await apiFetch("/api/document", { signal: AbortSignal.timeout(3000) });
+    documentButton.hidden = !response.ok || !(await response.json()).available;
+  } catch {
+    documentButton.hidden = true;
+  }
+}
+
+documentButton.addEventListener("click", () => {
+  if (!documentBusy && !voiceBusy && !submit.disabled) documentFile.click();
+});
+documentFile.addEventListener("change", async () => {
+  const file = documentFile.files[0];
+  documentFile.value = "";
+  if (!file || documentBusy || voiceBusy || submit.disabled) return;
+  if (file.size > 8 * 1024 * 1024) {
+    status.textContent = "Размер фотографии превышает 8 МБ.";
+    return;
+  }
+  documentBusy = true;
+  documentButton.disabled = true;
+  documentReview.hidden = true;
+  status.textContent = "Распознаём документ…";
+  try {
+    const response = await apiFetch("/api/document", {
+      method: "POST",
+      headers: {"Content-Type": file.type || "application/octet-stream"},
+      body: file,
+      signal: AbortSignal.timeout(45000),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.fields) {
+      throw new Error(typeof result.detail === "string" ? result.detail : "Документ не распознан.");
+    }
+    const { recipient, amount, purpose, currency } = result.fields;
+    documentRecipient.value = recipient;
+    documentAmount.value = currency === "BYN" ? amount : "";
+    documentPurpose.value = purpose;
+    documentText.textContent = result.text;
+    documentUse.disabled = Boolean(currency && currency !== "BYN");
+    documentReview.hidden = false;
+    status.textContent = documentUse.disabled
+      ? "Счёт в " + currency + ". Демо поддерживает платёжные поручения в BYN."
+      : "Сверьте поля с фотографией и заполните пропуски.";
+    documentRecipient.focus();
+  } catch (error) {
+    status.textContent = error?.name === "TimeoutError" ? "Распознавание заняло слишком много времени." :
+      error?.message || "Документ не распознан.";
+  } finally {
+    documentBusy = false;
+    documentButton.disabled = false;
+  }
+});
+documentUse.addEventListener("click", () => {
+  if (submit.disabled || voiceBusy || documentBusy) return;
+  const recipient = documentRecipient.value.trim();
+  const amount = documentAmount.value.trim().replace(/\s/g, "");
+  const purpose = documentPurpose.value.trim();
+  if (!recipient || !purpose || !/^\d{1,9}(?:[,.]\d{1,2})?$/.test(amount)
+      || Number(amount.replace(",", ".")) <= 0) {
+    status.textContent = "Укажите получателя, положительную сумму в BYN и назначение.";
+    return;
+  }
+  input.value = "Подготовь платёж " + recipient + " на " + amount + " BYN назначение: " + purpose;
+  documentReview.hidden = true;
+  status.textContent = "Проверьте запрос и нажмите «Отправить».";
+  input.focus();
+});
+document.querySelector("#document-close").addEventListener("click", () => {
+  documentReview.hidden = true;
+  documentRecipient.value = documentAmount.value = documentPurpose.value = "";
+  documentText.textContent = "";
+  status.textContent = "";
+  documentButton.focus();
+});
+void enableDocuments();
+
+async function enableVoice() {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return;
+  try {
+    const response = await apiFetch("/api/voice", { signal: AbortSignal.timeout(3000) });
+    if (response.ok && (await response.json()).available) {
+      microphone.hidden = false;
+      microphone.parentElement.classList.add("voice-ready");
+    }
+  } catch {
+    // Text input remains available when the voice service is unreachable.
+  }
+}
+
+async function transcribeRecording(blob) {
+  if (!blob.size) {
+    status.textContent = "Аудиозапись пуста. Произнесите вопрос и повторите.";
+    return;
+  }
+  status.textContent = "Распознаём речь…";
+  const response = await apiFetch("/api/voice", {
+    method: "POST",
+    headers: { "Content-Type": blob.type },
+    body: blob,
+    signal: AbortSignal.timeout(45000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || typeof result.text !== "string" || !result.text.trim()) {
+    throw new Error(typeof result.detail === "string" ? result.detail : "Речь не распознана.");
+  }
+  input.value = [input.value.trim(), result.text].filter(Boolean).join(" ").slice(0, input.maxLength);
+  status.textContent = "Проверьте текст и нажмите «Отправить».";
+  input.focus();
+}
+
+microphone.addEventListener("click", async () => {
+  if (activeRecording) {
+    if (activeRecording.state === "recording") activeRecording.stop();
+    return;
+  }
+  if (voiceBusy || documentBusy || submit.disabled) return;
+  voiceBusy = true;
+  microphone.disabled = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"]
+      .find((type) => MediaRecorder.isTypeSupported(type));
+    if (!mimeType) throw new Error("Браузер не поддерживает запись в доступных форматах.");
+    const recorder = new MediaRecorder(stream, { mimeType });
+    const chunks = [];
+    let timer;
+    let failed = false;
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data.size) chunks.push(event.data);
+    });
+    recorder.addEventListener("error", () => { failed = true; });
+    recorder.addEventListener("stop", async () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach((track) => track.stop());
+      activeRecording = null;
+      microphone.disabled = true;
+      microphone.textContent = "Записать голос";
+      microphone.setAttribute("aria-pressed", "false");
+      try {
+        if (failed) throw new Error("Не удалось записать звук. Попробуйте ещё раз.");
+        await transcribeRecording(new Blob(chunks, { type: recorder.mimeType }));
+      } catch (error) {
+        status.textContent = error?.name === "TimeoutError" ? "Распознавание заняло слишком много времени." :
+          error?.message || "Не удалось распознать речь.";
+      } finally {
+        voiceBusy = false;
+        microphone.disabled = false;
+      }
+    }, { once: true });
+    recorder.start();
+    activeRecording = recorder;
+    timer = setTimeout(() => {
+      if (recorder.state === "recording") recorder.stop();
+    }, 30000);
+    microphone.disabled = false;
+    microphone.textContent = "Остановить запись";
+    microphone.setAttribute("aria-pressed", "true");
+    status.textContent = "Запись идёт, до 30 секунд.";
+  } catch (error) {
+    stream?.getTracks().forEach((track) => track.stop());
+    voiceBusy = false;
+    microphone.disabled = false;
+    status.textContent = error?.name === "NotAllowedError" ? "Разрешите доступ к микрофону в браузере." :
+      error?.message || "Не удалось подключить микрофон.";
+  }
+});
+
+void enableVoice();
 
 function addMessage(author, text, fromUser = false, steps = []) {
   const item = element("li", fromUser ? "message message-user" : "message");
@@ -819,7 +1010,11 @@ function appendDraft(message, payment) {
   card.append(
     element("strong", "", payment.name),
     element("p", "", formatAmount(payment.amount_minor) + " " + bankState.account.currency + " · " + payment.purpose),
+    element("p", "chat-engine", "Счёт получателя " + payment.reference + " · УНП " + payment.unp),
   );
+  if (payment.similar_payment_date) {
+    card.append(element("p", "draft-warning", "Похожее списание было " + formatDate(payment.similar_payment_date) + "."));
+  }
   if (payment.status === "awaiting") card.append(approve);
   card.append(open);
   message.append(card);
@@ -849,9 +1044,24 @@ for (const prompt of prompts) {
   });
 }
 
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submit.disabled) return;
+  if (documentBusy) {
+    status.textContent = "Дождитесь распознавания документа.";
+    return;
+  }
+  if (voiceBusy) {
+    status.textContent = "Завершите запись и дождитесь распознавания.";
+    return;
+  }
   const message = input.value.trim();
   if (!message) {
     status.textContent = "Введите сообщение.";

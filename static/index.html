@@ -285,9 +285,28 @@
               <form class="composer" id="chat-form">
                 <label for="message">Сообщение</label>
                 <div class="composer-row">
-                  <input id="message" name="message" maxlength="1000" required autocomplete="off">
+                  <textarea id="message" name="message" rows="2" maxlength="1000" required
+                    placeholder="Например, сравни поступления за ноябрь и октябрь 2026"></textarea>
+                  <button type="button" class="button secondary" id="chat-microphone" aria-pressed="false" hidden>Записать голос</button>
                   <button type="submit" class="button primary">Отправить</button>
                 </div>
+                <div class="document-toolbar">
+                  <button type="button" class="button secondary" id="chat-document" hidden>Фото документа</button>
+                  <input type="file" id="chat-document-file" accept="image/jpeg,image/png,image/webp" hidden>
+                </div>
+                <section id="document-review" class="document-review" aria-label="Распознанный документ" hidden>
+                  <h2>Проверьте данные документа</h2>
+                  <div class="document-fields">
+                    <label>Получатель<input type="text" id="document-recipient" maxlength="80"></label>
+                    <label>Сумма в BYN<input type="text" id="document-amount" inputmode="decimal" maxlength="16"></label>
+                    <label>Назначение<input type="text" id="document-purpose" maxlength="140"></label>
+                  </div>
+                  <details><summary>Распознанный текст</summary><pre id="document-text"></pre></details>
+                  <div class="document-toolbar">
+                    <button type="button" class="button secondary" id="document-use">Составить запрос на платёж</button>
+                    <button type="button" class="button secondary" id="document-close">Закрыть</button>
+                  </div>
+                </section>
                 <p id="chat-status" role="status"></p>
               </form>
             </div>

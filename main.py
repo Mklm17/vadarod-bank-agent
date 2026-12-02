@@ -12,11 +12,13 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 
-from audit import REQUEST, SESSION
+from audit import REQUEST, SESSION, record
 from assistant_data import (
-    AMOUNT_FOLLOWUP, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING, SUMMARY_QUERY, ListedBankItem,
-    query_amount, read_account_data, statement_period, statement_summary, supplier_payment_evidence,
+    AMOUNT_FOLLOWUP, COMPARE_QUERY, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING,
+    SUMMARY_QUERY, TOP_SPENDING_QUERY, ListedBankItem, compare_statement_periods, query_amount,
+    read_account_data, statement_period, statement_summary, supplier_payment_evidence, top_statement_expenses,
 )
 from bank_mock import (
     BankUnavailable,
@@ -37,6 +39,8 @@ from llm import GENERIC_RECIPIENT, HISTORY_PATTERN, PaymentInput, banking_turn, 
 from openrouter_intent import MODEL_STATUS, begin_model_request
 from reconcile import DOCUMENT, MONTH_WORD, STATUS_QUERY, reconcile_payment
 from sms import check_code, consume, request_code
+from voice import AUDIO_FORMATS, MAX_AUDIO_BYTES, VoiceError, transcribe_voice, voice_ready
+from document_ocr import IMAGE_FORMATS, MAX_IMAGE_BYTES, DocumentError, document_ready, recognize_document
 
 
 @dataclass(frozen=True)
@@ -55,7 +59,7 @@ class ChatContext:
 
 load_dotenv(Path(__file__).with_name(".env"), override=False)
 app = FastAPI(title="VADAROD Bank Agent")
-CHAT_CONTEXT: OrderedDict[UUID, ChatContext] = OrderedDict()
+CHAT_CONTEXT: OrderedDict[tuple[str, UUID], ChatContext] = OrderedDict()
 CHAT_LOCK = Lock()
 
 SESSION_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
@@ -70,7 +74,7 @@ async def audit_context(request: Request, call_next):
     request_token = REQUEST.set(uuid.uuid4().hex[:12])
     try:
         response = await call_next(request)
-        response.headers.setdefault("Cache-Control", "no-cache")
+        response.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
         return response
     finally:
         SESSION.reset(session_token)
@@ -172,6 +176,11 @@ def repeat(payment_id: str) -> dict:
 
 @app.post("/api/payments/{payment_id}/sms")
 def send_code(payment_id: str) -> dict:
+    payment = next((item for item in get_bank_state()["payments"] if item["id"] == payment_id), None)
+    if payment is None:
+        raise HTTPException(404, "Поручение не найдено.")
+    if payment["status"] != "awaiting":
+        raise HTTPException(409, "Код можно запросить только для поручения на подписи.")
     return request_code(payment_id)
 
 
@@ -192,7 +201,7 @@ def cancel(payment_id: str) -> dict:
 def chat(request: ChatRequest) -> ChatResponse:
     begin_model_request()
     message = request.message
-    conversation = request.conversation_id
+    conversation = (SESSION.get(), request.conversation_id) if request.conversation_id else None
     with CHAT_LOCK:
         context = CHAT_CONTEXT.get(conversation, ChatContext())
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
@@ -221,13 +230,20 @@ def chat(request: ChatRequest) -> ChatResponse:
         )
         debt_query = (query if DEBT_QUERY.search(query) else
                       context.debt if date_help or date_followup else None)
+        compare = bool(COMPARE_QUERY.search(query) or context.statement == "сравнение" and date_followup)
+        top = bool(TOP_SPENDING_QUERY.search(query) or
+                   context.statement in ("крупнейшие по получателям", "крупнейшие по категориям") and date_followup)
         approval_requested = context.approval_id and re.fullmatch(
-            r"(?:да,?\s+)?(?:подтверждаю|подтверди(?: плат[её]ж)?|согласен|согласна)[.?!]?",
+            r"(?:да|(?:да,?\s+)?(?:подтверждаю|подтверди(?: плат[её]ж)?|согласен|согласна))[.?!]?",
             message.casefold(),
         )
-        reconciliation_query = message if STATUS_QUERY.search(message) else None
+        declined = context.approval_id and re.fullmatch(
+            r"(?:нет(?:,?\s+не надо)?|не подтверждаю|не отправляй)[.?!]?", query
+        )
+        aggregate_paid = re.search(r"\bсколько\s+(?:(?:всего|уже|было)\s+)*оплачено\b", query)
+        reconciliation_query = message if not aggregate_paid and STATUS_QUERY.search(message) else None
         clarification = ""
-        if not reconciliation_query and context.reconciliation and (
+        if not reconciliation_query and not aggregate_paid and context.reconciliation and (
             date_help
             or DOCUMENT.search(message)
             or query_amount(message.casefold()) is not None
@@ -242,10 +258,16 @@ def chat(request: ChatRequest) -> ChatResponse:
             and (MONTH_FOLLOWUP.match(message.casefold()) or re.match(r"^(?:(?:а )?(?:за|с|в)\s|20\d{2}-)", message.casefold()))
         )
         list_turn = listed_payment_turn(message, context.listed_items)
-        payment_turn = (None if summary or debt_query or date_help or list_turn is not None
+        payment_turn = (None if summary or compare or top or debt_query or date_help or list_turn is not None
                         else payment_conversation(message, context.payment_input))
         guided_reply = None
-        if approval_requested:
+        if declined:
+            consume(context.approval_id)
+            record("chat.payment_declined", payment_id=context.approval_id)
+            guided_reply = ("Платёж не отправлен. Поручение можно закрыть или отменить в разделе «Расчёты».",
+                            ["Пользователь отказался от отправки. Списания по этому запросу не было."])
+            reconciliation_query = None
+        elif approval_requested:
             pending = next((item for item in get_bank_state()["payments"]
                             if item["id"] == context.approval_id and item["status"] == "awaiting"), None)
             reply = ("Нажмите «Подтвердить по СМС» на карточке и введите код."
@@ -262,6 +284,16 @@ def chat(request: ChatRequest) -> ChatResponse:
             clarification = query if debt_query != query and not date_help else ""
             guided_reply = supplier_payment_evidence(debt_query, clarification, suggest_dates=date_help)
             debt = debt_query
+            reconciliation_query = None
+        elif compare:
+            guided_reply = compare_statement_periods(query)
+            statement = "сравнение" if not guided_reply[1] else None
+            reconciliation_query = None
+        elif top:
+            by_recipient = bool(re.search(r"кому|контрагент|поставщик", query)
+                                or date_followup and context.statement == "крупнейшие по получателям")
+            guided_reply = top_statement_expenses(("кому " if by_recipient else "") + query)
+            statement = "крупнейшие по получателям" if by_recipient else "крупнейшие по категориям"
             reconciliation_query = None
         elif reconciliation_query:
             reconciliation = True
@@ -334,6 +366,12 @@ def chat(request: ChatRequest) -> ChatResponse:
             statement = context.statement
         if reply.startswith(("За какой период собрать сводку?", "Сводка с ")):
             statement = "сводка"
+        elif reply.startswith("Какие два периода сравнить?"):
+            statement = "сравнение"
+        elif reply.startswith(("За какой период посмотреть крупнейшие расходы?", "Крупнейшие расходы с ")):
+            statement = (statement if statement and statement.startswith("крупнейшие") else
+                         "крупнейшие по получателям" if re.search(r"кому|контрагент|поставщик", query) else
+                         "крупнейшие по категориям")
         if reply.startswith(("На какую сумму была операция?", "Есть несколько совпадений по сумме.")):
             operation = resolved
         elif reply.startswith("Ищем конкретное списание или считаем расходы за период?"):
@@ -368,6 +406,53 @@ def chat(request: ChatRequest) -> ChatResponse:
         reply=reply, steps=steps, pending_payment=pending, bank_state=get_bank_state(),
         sources=sources, openrouter_status=MODEL_STATUS.get(),
     )
+
+
+@app.get("/api/voice")
+def voice_status() -> dict:
+    return {"available": voice_ready()}
+
+
+@app.post("/api/voice")
+async def transcribe(request: Request) -> dict:
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type not in AUDIO_FORMATS:
+        raise HTTPException(415, "Этот формат аудиозаписи не поддерживается.")
+    audio = bytearray()
+    async for chunk in request.stream():
+        if len(audio) + len(chunk) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "Аудиозапись слишком большая. Запишите до 30 секунд.")
+        audio.extend(chunk)
+    if not audio:
+        raise HTTPException(422, "Аудиозапись пуста.")
+    try:
+        text = await run_in_threadpool(transcribe_voice, bytes(audio), media_type)
+    except VoiceError as error:
+        raise HTTPException(error.status_code, str(error)) from error
+    return {"text": text}
+
+
+@app.get("/api/document")
+def document_status() -> dict:
+    return {"available": document_ready()}
+
+
+@app.post("/api/document")
+async def scan_document(request: Request) -> dict:
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type not in IMAGE_FORMATS:
+        raise HTTPException(415, "Выберите фотографию JPEG, PNG или WebP.")
+    payload = bytearray()
+    async for chunk in request.stream():
+        if len(payload) + len(chunk) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Размер фотографии превышает 8 МБ.")
+        payload.extend(chunk)
+    if not payload:
+        raise HTTPException(422, "Файл пуст.")
+    try:
+        return await run_in_threadpool(recognize_document, bytes(payload), media_type)
+    except DocumentError as error:
+        raise HTTPException(error.status_code, str(error)) from error
 
 
 app.mount(

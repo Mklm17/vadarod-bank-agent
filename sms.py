@@ -4,14 +4,14 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
-from audit import record
+from audit import SESSION, record
 from bank_mock import PaymentError
 
 CODE_TTL = timedelta(minutes=3)
 RESEND_COOLDOWN = timedelta(seconds=60)
 MAX_ATTEMPTS = 5
 
-CODES: dict[str, dict] = {}
+CODES: dict[tuple[str, str], dict] = {}
 LOCK = Lock()
 
 
@@ -20,16 +20,19 @@ def _now() -> datetime:
 
 
 def request_code(payment_id: str) -> dict:
+    key = (SESSION.get(), payment_id)
     with LOCK:
         now = _now()
-        current = CODES.get(payment_id)
+        for expired_key in [key for key, entry in CODES.items() if now >= entry["expires_at"]]:
+            del CODES[expired_key]
+        current = CODES.get(key)
         if current and now < current["sent_at"] + RESEND_COOLDOWN:
             wait = int((current["sent_at"] + RESEND_COOLDOWN - now).total_seconds()) + 1
             record("sms.code_resend_blocked", payment_id=payment_id, retry_after=wait)
             raise PaymentError(429, f"Код уже отправлен. Повторите через {wait} с.")
 
         code = f"{secrets.randbelow(10_000):04d}"
-        CODES[payment_id] = {
+        CODES[key] = {
             "code": code,
             "sent_at": now,
             "expires_at": now + CODE_TTL,
@@ -38,7 +41,6 @@ def request_code(payment_id: str) -> dict:
         record(
             "sms.code_sent",
             payment_id=payment_id,
-            code=code,
             ttl_seconds=int(CODE_TTL.total_seconds()),
         )
         return {
@@ -52,7 +54,7 @@ def request_code(payment_id: str) -> dict:
 def check_code(payment_id: str, code: str) -> None:
     with LOCK:
         now = _now()
-        current = CODES.get(payment_id)
+        current = CODES.get((SESSION.get(), payment_id))
         if current is None:
             record("sms.code_missing", payment_id=payment_id)
             raise PaymentError(409, "Сначала запросите код подтверждения.")
@@ -73,4 +75,4 @@ def check_code(payment_id: str, code: str) -> None:
 
 def consume(payment_id: str) -> None:
     with LOCK:
-        CODES.pop(payment_id, None)
+        CODES.pop((SESSION.get(), payment_id), None)

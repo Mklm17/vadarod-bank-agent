@@ -169,7 +169,7 @@ def get_bank_state() -> dict:
             "operations": [item.copy() for item in OPERATIONS],
             "other_operations": {key: [item.copy() for item in entries] for key, entries in OTHER_OPERATIONS.items()},
             "currency_rates": [item.copy() for item in DEMO_RATES],
-            "payments": [item.copy() for item in PAYMENTS],
+            "payments": [_payment_view(item) for item in PAYMENTS],
             "counterparties": [item.copy() for item in COUNTERPARTIES.values()],
         }
 
@@ -196,6 +196,20 @@ def _find_payment(payment_id: str) -> dict:
 
 def _bank_date() -> str:
     return datetime.now(timezone(timedelta(hours=3))).date().isoformat()
+
+
+def _payment_view(payment: dict) -> dict:
+    result = payment.copy()
+    if payment["status"] in ("awaiting", "draft"):
+        today = date.fromisoformat(_bank_date())
+        first = (today - timedelta(days=3)).isoformat()
+        duplicate = next((row for row in OPERATIONS if
+                          first <= row["date"] <= today.isoformat()
+                          and row["name"] == payment["name"]
+                          and row["amount_minor"] == -payment["amount_minor"]), None)
+        if duplicate:
+            result["similar_payment_date"] = duplicate["date"]
+    return result
 
 
 def find_counterparty(name: str) -> dict | None:
@@ -287,11 +301,11 @@ def create_payment_draft(
                 if awaiting and payment["status"] == "draft":
                     _send_to_signature(payment)
                 steps.append("Найдено совпадающее поручение.")
-                return payment.copy(), steps
+                return _payment_view(payment), steps
         stage = "awaiting" if awaiting else "draft"
         draft = _insert_draft({**counterparty, "amount_minor": amount, "purpose": purpose}, stage)
         steps.append(f"Создан черновик № {draft['id']}.")
-        return draft, steps
+        return _payment_view(draft), steps
 
 
 def submit_payment(payment_id: str) -> dict:

@@ -30,11 +30,18 @@ SUMMARY_QUERY = re.compile(
     r"^(?:пожалуйста,?\s+)?(?:(?:сделай|собери|подготовь|покажи|дай|сформируй|подведи)\s+)?"
     r"(?:сводк\w*|итоги|отч[её]т)\b"
 )
+COMPARE_QUERY = re.compile(
+    r"\b(?:сравни\w*|разница|насколько (?:больше|меньше|выросли|упали))\b.{0,80}"
+    r"(?:расход|поступлен|доход|выписк|оборот|период|месяц|\d{4}-\d{2}-\d{2}|\b(?:" + "|".join(MONTHS) + r"))"
+)
+TOP_SPENDING_QUERY = re.compile(
+    r"\b(?:(?:куда|на что|кому)\b.{0,55}\bбольше всего|(?:самые большие|крупнейш\w*)\s+расход\w*)\b"
+)
 AMOUNT_NUMBER = r"(?:[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,2}|[0-9]{1,9})(?:[,.][0-9]{1,2})?"
 AMOUNT_UNIT = r"(?:byn|rub|eur|usd|руб\w*|евро|доллар\w*)"
 PAYMENT_DIRECTION = r"(?:потрат\w*|потрач\w*|(?:за|о)?платил\w*|списа[лн]\w*|ушл\w*|перев[её](?:л|ла|ли)|перечисл\w*|пришл\w*|поступил\w*|зачислил\w*)"
 OPERATION_QUESTION = re.compile(
-    rf"\b(?:кому|на что|за что|куда|от кого|откуда)(?:\s+[а-яё]+){{0,3}}\s+{PAYMENT_DIRECTION}\b"
+    rf"\b(?:кому|кто|на что|за что|куда|от кого|откуда)(?:\s+[а-яё]+){{0,3}}\s+{PAYMENT_DIRECTION}\b"
 )
 AMOUNT_FOLLOWUP = re.compile(rf"(?:на(?: сумму)?\s+)?{AMOUNT_NUMBER}(?:\s*{AMOUNT_UNIT})?[?!]?")
 DEBT_QUERY = re.compile(
@@ -103,7 +110,8 @@ def query_amount(query: str) -> int | None:
 
 
 def _money(minor: int, currency: str) -> str:
-    return format_amount(minor).replace("BYN", currency)
+    sign = "−" if minor < 0 else ""
+    return sign + format_amount(minor).replace("BYN", currency)
 
 
 def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_dates: bool = False) -> tuple[str, list[str]]:
@@ -152,17 +160,8 @@ def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_da
     return "\n\n".join(parts), steps
 
 
-def statement_summary(query: str) -> tuple[str, list[str]]:
-    try:
-        period = statement_period(query)
-    except ValueError as error:
-        return str(error), []
-    if not period:
-        return "За какой период собрать сводку? Например, за ноябрь 2026.", []
+def _period_rows(bank: dict, period: tuple[date, date], currency: str | None):
     start, end = (day.isoformat() for day in period)
-    bank = get_bank_state()
-    currency = _currency(query)
-    totals: dict[str, Counter] = {}
     for account in bank["accounts"]:
         code = account["currency"]
         if currency and code != currency:
@@ -170,12 +169,28 @@ def statement_summary(query: str) -> tuple[str, list[str]]:
         rows = (bank["operations"] if account["reference"] == bank["account"]["reference"]
                 else bank["other_operations"].get(account["reference"], ()))
         for row in rows:
-            if not start <= row["date"] <= end:
-                continue
-            amount = row["amount_minor"]
-            total = totals.setdefault(code, Counter())
-            total["income" if amount > 0 else "expenses"] += abs(amount)
-            total["count"] += 1
+            if start <= row["date"] <= end:
+                yield row, code
+
+
+def _period_totals(bank: dict, period: tuple[date, date], currency: str | None) -> dict[str, Counter]:
+    totals: dict[str, Counter] = {}
+    for row, code in _period_rows(bank, period, currency):
+        amount = row["amount_minor"]
+        total = totals.setdefault(code, Counter())
+        total["income" if amount > 0 else "expenses"] += abs(amount)
+        total["count"] += 1
+    return totals
+
+
+def statement_summary(query: str) -> tuple[str, list[str]]:
+    try:
+        period = statement_period(query)
+    except ValueError as error:
+        return str(error), []
+    if not period:
+        return "За какой период собрать сводку? Например, за ноябрь 2026.", []
+    totals = _period_totals(get_bank_state(), period, _currency(query))
     header = f"Сводка с {period[0]:%d.%m.%Y} по {period[1]:%d.%m.%Y}"
     lines = [
         f"• {code}: поступило {_money(total['income'], code)}, списано {_money(total['expenses'], code)}. "
@@ -186,6 +201,61 @@ def statement_summary(query: str) -> tuple[str, list[str]]:
         header + "\n\n" + ("\n".join(lines) or "За этот период в выписке нет операций по выбранным счетам."),
         ["В выписке выбраны проведённые операции за указанный период. Итоги рассчитаны отдельно по валютам."],
     )
+
+
+def compare_statement_periods(query: str) -> tuple[str, list[str]]:
+    months = re.findall(r"\b((?:" + "|".join(MONTHS) + r")[а-яё]*)\b(?:\s+(20\d{2})\b)?", query)
+    dates = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", query)
+    if len(months) == 2 and not dates:
+        shared_year = next((year for _, year in months if year), "")
+        inputs = [f"{month} {year or shared_year}" for month, year in months]
+    elif len(dates) in (2, 4):
+        length = len(dates) // 2
+        inputs = [" ".join(dates[:length]), " ".join(dates[length:])]
+    else:
+        return "Какие два периода сравнить? Например, ноябрь и октябрь 2026.", []
+    try:
+        first, second = (statement_period(item) for item in inputs)
+    except ValueError as error:
+        return str(error), []
+    if not first or not second:
+        return "Какие два периода сравнить? Например, ноябрь и октябрь 2026.", []
+    bank = get_bank_state()
+    before, after = (_period_totals(bank, period, _currency(query)) for period in (first, second))
+    lines = []
+    for code in sorted(before.keys() | after.keys()):
+        left, right = before.get(code, Counter()), after.get(code, Counter())
+        lines.append(
+            f"• {code}: поступления {_money(left['income'], code)} и {_money(right['income'], code)} "
+            f"(разница между первым и вторым периодом {_money(left['income'] - right['income'], code)}). "
+            f"Списания {_money(left['expenses'], code)} и {_money(right['expenses'], code)} "
+            f"(разница {_money(left['expenses'] - right['expenses'], code)})."
+        )
+    heading = f"Сравнение {first[0]:%d.%m.%Y}–{first[1]:%d.%m.%Y} и {second[0]:%d.%m.%Y}–{second[1]:%d.%m.%Y}."
+    return (heading + "\n\n" + ("\n".join(lines) or "За эти периоды операций нет."),
+            ["Сравнены проведённые операции двух периодов отдельно по валютам."])
+
+
+def top_statement_expenses(query: str) -> tuple[str, list[str]]:
+    try:
+        period = statement_period(query)
+    except ValueError as error:
+        return str(error), []
+    if not period:
+        return "За какой период посмотреть крупнейшие расходы? Например, за ноябрь 2026.", []
+    by_recipient = bool(re.search(r"кому|контрагент|поставщик", query))
+    totals: dict[str, Counter] = {}
+    for row, code in _period_rows(get_bank_state(), period, _currency(query)):
+        if row["amount_minor"] < 0:
+            group = row["name"] if by_recipient else expense_kind(row["purpose"]) or "Прочие расходы"
+            totals.setdefault(code, Counter())[group] -= row["amount_minor"]
+    lines = [
+        f"• {group} — {_money(amount, code)}"
+        for code, values in totals.items() for group, amount in values.most_common(3)
+    ]
+    heading = f"Крупнейшие расходы с {period[0]:%d.%m.%Y} по {period[1]:%d.%m.%Y}."
+    return (heading + "\n\n" + ("\n".join(lines) or "Списаний за этот период нет."),
+            ["Списания из выписки сгруппированы отдельно по валютам."])
 
 
 def _accounts(accounts: list[dict]) -> str:
@@ -236,8 +306,11 @@ def read_account_data(
     asks_balance = bool(re.search(r"баланс|остаток|денег на|сколько.*(?:средств|денег|доступн)|хватит.*(?:денег|средств)", query))
     currency = _currency(query)
     amount = query_amount(query)
-    incoming = bool(re.search(r"поступлен|поступил|зачислен|зачислил|пришл", query))
-    outgoing = bool(re.search(r"списан|списал|потрат|потрач|расход|(?:за|о)?платил|затрат|ушл|перев[её]л|перечисл", query))
+    transfer_received = bool(re.search(r"\b(?:перев[её]л\w*|перечислил\w*)\s+(?:мне|нам)\b", query))
+    incoming = transfer_received or bool(re.search(r"поступлен|поступил|зачислен|зачислил|пришл", query))
+    outgoing = not transfer_received and bool(re.search(
+        r"списан|списал|потрат|потрач|расход|(?:за|о)?платил|затрат|ушл|перев[её]л|перечисл", query
+    ))
     specific_operation = bool(OPERATION_QUESTION.search(query))
     exact_lookup = amount is not None and (specific_operation or incoming or outgoing or asks_operations or
                                            bool(re.search(r"плат[её]ж|перевод", query)))

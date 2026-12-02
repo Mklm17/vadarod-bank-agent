@@ -8,12 +8,12 @@ from typing import Literal
 from assistant_data import MONTHS, query_amount, statement_period
 from audit import record
 from bank_mock import EXPENSE_RULES, counterparty_in_message, expense_kind, format_amount, get_bank_state
-from openrouter_intent import assess_payment_evidence
 
 
 STATUS_QUERY = re.compile(
     r"оплачен|оплатили|прош[её]л ли|уш[её]л ли|провели ли|провед[её]н ли|"
-    r"уже.{0,30}провед|(?:ещ[её]|вс[её] ещё).{0,15}на подписи|"
+    r"уже.{0,30}провед|(?:плат[её]ж|поручени\w*).{0,45}подтвержд[её]н|"
+    r"(?:ещ[её]|вс[её] ещё).{0,15}на подписи|"
     r"проверь.{0,35}(?:прош[её]л|уш[её]л|оплат)",
     re.IGNORECASE,
 )
@@ -129,14 +129,11 @@ def reconcile_payment(query: str, clarification: str = "") -> tuple[str, list[st
 
     item = candidates[0]
     verified = _conclusion(item)
-    inferred = assess_payment_evidence(item.document, item.debit)
-    if inferred == verified:
-        steps.append("OpenRouter сопоставил источники по одноразовым HMAC-меткам. Вывод сверили с записями банка.")
     if item.debit and item.document:
         steps.append("Списание сопоставлено с поручением по внутреннему идентификатору.")
     record("assistant.reconcile", result=verified)
     summaries = {
-        "settled": "Да, в выписке есть списание по этому платежу.",
+        "settled": "Да, в выписке есть списание по этому платежу. Данные о зачислении у получателя в демобанке отсутствуют.",
         "awaiting": "Поручение ещё на подписи. Связанного списания в выписке нет.",
         "draft": "Поручение сохранено как черновик. Связанного списания в выписке нет.",
         "cancelled": "Поручение отменено. Связанного списания в выписке нет.",
