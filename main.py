@@ -4,9 +4,10 @@ import secrets
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from dotenv import load_dotenv
@@ -27,9 +28,12 @@ from bank_mock import (
     ACTIVE_BANK,
     BankUnavailable,
     PaymentError,
+    add_counterparty,
+    add_employee,
     cancel_payment,
     confirm_payment,
     counterparty_in_message,
+    create_deposit,
     create_payment_draft,
     failure_mode,
     find_counterparty,
@@ -37,8 +41,15 @@ from bank_mock import (
     get_bank_state,
     repeat_payment,
     register_bank_session,
+    order_payroll_certificate,
+    pay_credit,
     set_failure_mode,
+    submit_payroll_registry,
     submit_payment,
+    toggle_card,
+    transfer_between_accounts,
+    update_card_limit,
+    update_employee,
     verify_payment,
 )
 from llm import (
@@ -163,6 +174,64 @@ class FailureRequest(BaseModel):
     enabled: bool
 
 
+class TransferRequest(BaseModel):
+    from_reference: Annotated[str, StringConstraints(pattern=r"^DEMO-(?:BYN|RUB|EUR)-[0-9]{4,12}$")]
+    to_reference: Annotated[str, StringConstraints(pattern=r"^DEMO-(?:BYN|RUB|EUR)-[0-9]{4,12}$")]
+    amount_minor: Annotated[int, Field(gt=0, le=99999999999)]
+
+
+class EmployeeCreateRequest(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=100)]
+    position: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
+    department: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
+    hire_date: Annotated[str, StringConstraints(pattern=r"^20\d{2}-\d{2}-\d{2}$")]
+    payout_account: Annotated[str, StringConstraints(pattern=r"^DEMO-BYN-[0-9]{4,12}$")]
+    pay_type: Literal["Оклад", "Оклад + премия", "Аванс + основная часть", "Почасовая", "Сдельная / проектная"]
+    base_minor: Annotated[int, Field(ge=0, le=99999999999)]
+    bonus_minor: Annotated[int, Field(ge=0, le=99999999999)] = 0
+    deduction_minor: Annotated[int, Field(ge=0, le=99999999999)] = 0
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
+    included: bool = True
+
+
+class EmployeePatchRequest(BaseModel):
+    pay_type: Literal["Оклад", "Оклад + премия", "Аванс + основная часть", "Почасовая", "Сдельная / проектная"] | None = None
+    base_minor: Annotated[int, Field(ge=0, le=99999999999)] | None = None
+    bonus_minor: Annotated[int, Field(ge=0, le=99999999999)] | None = None
+    deduction_minor: Annotated[int, Field(ge=0, le=99999999999)] | None = None
+    note: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] | None = None
+    included: bool | None = None
+
+
+class CertificateRequest(BaseModel):
+    kind: Literal["tax", "fund"]
+
+
+class CounterpartyCreateRequest(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=80)]
+    unp: Annotated[str, StringConstraints(pattern=r"^DEMO-UNP-[0-9]{3,9}$")]
+    reference: Annotated[str, StringConstraints(pattern=r"^DEMO-BYN-[0-9]{4,12}$")]
+    bic: Annotated[str, StringConstraints(pattern=r"^DEMO-[A-Z0-9]{3,12}$")]
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=40)] = "Поставщики"
+    contact: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = "Контактное лицо DEMO"
+    phone: Annotated[str, StringConstraints(strip_whitespace=True, max_length=32)] = "+375 (17) 200-00-00"
+    address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = "г. Минск, ул. Демонстрационная, 1"
+    contract: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = "Договор DEMO"
+
+
+class CardLimitRequest(BaseModel):
+    limit_minor: Annotated[int, Field(ge=0, le=99999999999)]
+
+
+class CreditPaymentRequest(BaseModel):
+    amount_minor: Annotated[int, Field(gt=0, le=99999999999)] | None = None
+
+
+class DepositRequest(BaseModel):
+    offer_id: Annotated[str, StringConstraints(pattern=r"^(?:stable|flexible|partner|savings)$")]
+    amount_minor: Annotated[int, Field(gt=0, le=99999999999)]
+
+
 def payment_recipient(recipient: str | ManualRecipient) -> dict:
     if isinstance(recipient, ManualRecipient):
         return {**recipient.model_dump(), "category": "Другие списания"}
@@ -190,6 +259,78 @@ def failure_state() -> dict:
 @app.post("/api/demo/failure")
 def failure_toggle(request: FailureRequest) -> dict:
     return {"enabled": set_failure_mode(request.enabled)}
+
+
+@app.post("/api/transfers")
+def transfer(request: TransferRequest) -> dict:
+    return transfer_between_accounts(request.from_reference, request.to_reference, request.amount_minor)
+
+
+@app.post("/api/payroll/employees", status_code=201)
+def create_payroll_employee(request: EmployeeCreateRequest) -> dict:
+    fields = request.model_dump()
+    try:
+        date.fromisoformat(fields["hire_date"])
+    except ValueError as error:
+        raise HTTPException(422, "Укажите корректную дату приёма.") from error
+    if fields["base_minor"] + fields["bonus_minor"] - fields["deduction_minor"] <= 0:
+        raise HTTPException(422, "Итоговая сумма к выплате должна быть положительной.")
+    return add_employee(fields)
+
+
+@app.patch("/api/payroll/employees/{employee_id}")
+def patch_payroll_employee(employee_id: str, request: EmployeePatchRequest) -> dict:
+    fields = request.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(422, "Укажите поля для изменения сотрудника.")
+    if any(value is None for value in fields.values()):
+        raise HTTPException(422, "Поля сотрудника не могут быть пустыми.")
+    current = next((item for item in get_bank_state()["payroll"]["employees"]
+                    if item["id"] == employee_id), None)
+    if current is None:
+        raise PaymentError(404, "Сотрудник не найден.")
+    total = current["base_minor"] + current["bonus_minor"] - current["deduction_minor"]
+    total += fields.get("base_minor", current["base_minor"]) - current["base_minor"]
+    total += fields.get("bonus_minor", current["bonus_minor"]) - current["bonus_minor"]
+    total -= fields.get("deduction_minor", current["deduction_minor"]) - current["deduction_minor"]
+    if total < 0:
+        raise HTTPException(422, "Удержания не могут превышать оклад и премию.")
+    return update_employee(employee_id, fields)
+
+
+@app.post("/api/payroll/registry/submit")
+def submit_registry() -> dict:
+    return submit_payroll_registry()
+
+
+@app.post("/api/payroll/certificates", status_code=201)
+def create_certificate(request: CertificateRequest) -> dict:
+    return order_payroll_certificate(request.kind)
+
+
+@app.post("/api/counterparties", status_code=201)
+def create_counterparty(request: CounterpartyCreateRequest) -> dict:
+    return add_counterparty(request.model_dump())
+
+
+@app.post("/api/cards/{card_id}/toggle")
+def card_toggle(card_id: str) -> dict:
+    return toggle_card(card_id)
+
+
+@app.patch("/api/cards/{card_id}/limit")
+def card_limit(card_id: str, request: CardLimitRequest) -> dict:
+    return update_card_limit(card_id, request.limit_minor)
+
+
+@app.post("/api/credits/{credit_id}/pay")
+def credit_payment(credit_id: str, request: CreditPaymentRequest | None = None) -> dict:
+    return pay_credit(credit_id, request.amount_minor if request else None)
+
+
+@app.post("/api/deposits", status_code=201)
+def open_deposit(request: DepositRequest) -> dict:
+    return create_deposit(request.offer_id, request.amount_minor)
 
 
 @app.post("/api/payments/check")
