@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass
 from datetime import date
+from contextvars import ContextVar
 
+from audit import record
 from assistant_data import (
     AMOUNT_NUMBER,
     OPERATION_QUESTION,
@@ -11,9 +13,13 @@ from assistant_data import (
     ListedBankItem,
     OperationFilters,
     compare_statement_periods,
+    format_cashflow_scenario,
+    forecast_scenario_arguments,
+    forecast_scenario_reply,
     forecast_reply,
     query_amount,
     read_account_data,
+    statement_period,
     statement_summary,
     top_statement_expenses,
 )
@@ -21,16 +27,58 @@ from bank_mock import (
     EXPENSE_CATEGORIES,
     EXPENSE_RULES,
     PaymentError,
+    analyze_cashflow_forecast,
     counterparty_in_message,
     create_payment_draft,
     expense_kind,
     find_counterparty,
     find_latest_outgoing,
     format_amount,
+    get_balance,
     get_bank_state,
+    get_forecast,
+    get_transactions,
 )
 from knowledge_base import answer as knowledge_answer, where as knowledge_where
 from openrouter_intent import choose_bank_tool
+
+LAST_TOOL_CALL: ContextVar[dict | None] = ContextVar("last_tool_call", default=None)
+TOOL_DATA_SOURCES = {
+    "statement": "bank_mock.get_transactions",
+    "balance": "bank_mock.get_balance",
+    "forecast": "bank_mock.get_forecast",
+    "scenario_forecast": "bank_mock.analyze_cashflow_forecast",
+    "prepare_payment": "bank_mock.create_payment_draft",
+    "payment_status": "bank_mock.get_payments",
+    "counterparties": "bank_mock.find_counterparty",
+    "currency_rates": "bank_mock.DEMO_RATES",
+    "clarify": "local clarification router",
+}
+
+
+def clear_tool_call() -> None:
+    LAST_TOOL_CALL.set(None)
+
+
+def last_tool_call() -> dict | None:
+    call = LAST_TOOL_CALL.get()
+    return call.copy() if call else None
+
+
+def _record_tool_call(tool: str, arguments: dict, status: str, error_type: str | None = None) -> None:
+    safe_arguments = {key: value for key, value in arguments.items() if not key.startswith("_")}
+    call = {
+        "name": tool,
+        "arguments": safe_arguments,
+        "source": TOOL_DATA_SOURCES.get(tool, "bank_mock session state"),
+        "status": status,
+    }
+    if error_type:
+        call["error_type"] = error_type
+    LAST_TOOL_CALL.set(call)
+    record("agent.tool_call", tool=tool, arguments=safe_arguments, source=call["source"],
+           status=status, error_type=error_type or "")
+
 
 PAYMENT_COMMAND = r"(?:подготовь(?:те)? плат[её]ж|создай(?:те)? плат[её]ж|переведи(?:те)?|оплати(?:те)?)"
 PAYMENT_PATTERN = re.compile(
@@ -181,7 +229,10 @@ def payment_conversation(
         return "Получатель не найден. Укажите точное название компании или УНП.", [], None, updated
     recipient = alias["unp"] if alias else previous.recipient
     if amount is not None and amount <= 0:
-        amount = None
+        return (
+            "Сумма должна быть положительной. Укажите сумму в BYN больше нуля.",
+            [], None, PaymentInput(recipient, purpose=purpose, minimum_remaining=reserve),
+        )
     if purpose and len(purpose) > 140:
         return "Сократите назначение платежа до 140 символов.", [], None, PaymentInput(recipient, amount, minimum_remaining=reserve)
     updated = PaymentInput(recipient, amount, purpose, reserve)
@@ -220,7 +271,11 @@ def _draft(
             steps.append(f"Проверен остаток: {error}")
             if minimum_remaining:
                 return f"Поручение не подготовлено. {error} Измените сумму или условие остатка.", steps, None
-            return f"Для платежа на {format_amount(amount)} недостаточно средств.", steps, None
+            return (
+                f"Для платежа на {format_amount(amount)} недостаточно средств на основном счёте BYN. "
+                "Проверьте другой счёт или скорректируйте сумму.",
+                steps, None,
+            )
         return str(error), steps, None
     return "Проверьте реквизиты и сумму, затем подтвердите или отмените платёж.", steps + bank_steps, draft
 
@@ -346,14 +401,189 @@ def _expense_categories(message: str) -> list[str]:
     ]
 
 
+def _function_result(
+    message: str,
+    tool: str,
+    arguments: dict,
+    *,
+    history: tuple[dict, ...] | list[dict],
+    session_state: dict,
+) -> tuple[str, list[str], dict | None] | None:
+    query = message.casefold()
+    if tool == "balance":
+        result = get_balance(arguments.get("currency"))
+        rendered = "\n".join(
+            f"{account['label']}: "
+            f"{_format_money_minor(account['balance_minor'], account['currency'])}"
+            for account in result["accounts"]
+        ) or "Счета с такой валютой не найдены."
+        session_state["last_intent"] = "balance"
+        return rendered, ["Остатки получены из текущего состояния демобанка."], None
+
+    if tool == "forecast":
+        result = get_forecast(arguments.get("days"))
+        session_state["last_intent"] = "forecast"
+        scheduled = "\n".join(
+            f"• {item['date']} — {item['name']}: {_format_money_minor(item['amount_minor'], item['currency'])}"
+            for item in result["scheduled"]
+        ) or "Известных плановых списаний на этот период нет."
+        reply = (
+            f"Прогноз с {result['from']} по {result['to']}.\n"
+            f"Текущий остаток: {_format_money_minor(result['account']['balance_minor'], result['account']['currency'])}.\n"
+            f"Плановые списания: {_format_money_minor(result['scheduled_total_minor'], result['account']['currency'])}.\n"
+            f"Остаток после них: {_format_money_minor(result['projected_balance_minor'], result['account']['currency'])}.\n"
+            f"{scheduled}\n"
+            "Учтены только известные плановые списания; поступления и другие операции не прогнозируются."
+        )
+        return reply, ["Прогноз рассчитан по текущему остатку и известным регулярным списаниям."], None
+
+    if tool == "scenario_forecast":
+        result = analyze_cashflow_forecast(
+            arguments.get("hypothetical_expenses", []), arguments.get("days"),
+        )
+        session_state["last_intent"] = "forecast"
+        session_state["last_period"] = f"{result['from']} {result['to']}"
+        reply, steps = format_cashflow_scenario(result)
+        return reply, steps, None
+
+    if tool != "statement":
+        return None
+
+    view = arguments.get("view") or session_state.get("last_view") or "list"
+    if view == "compare":
+        reply, steps = compare_statement_periods(message)
+        return reply, steps, None
+    if view == "top":
+        reply, steps = top_statement_expenses(message)
+        return reply, steps, None
+
+    try:
+        parsed_period = statement_period(message)
+    except ValueError as error:
+        return str(error), [], None
+    period = (
+        " ".join(day.isoformat() for day in parsed_period)
+        if parsed_period else arguments.get("period")
+    )
+    if not period:
+        previous_period = session_state.get("last_period")
+        if previous_period:
+            period = previous_period
+
+    category = arguments.get("category")
+    if category not in EXPENSE_CATEGORIES:
+        category = next(iter(_expense_categories(message)), None)
+    if not category:
+        category = session_state.get("last_category")
+
+    counterparty = counterparty_in_message(message)
+    if not counterparty and arguments.get("counterparty_present"):
+        counterparty = session_state.get("last_counterparty")
+    if not counterparty and session_state.get("last_intent") == "transactions":
+        counterparty = session_state.get("last_counterparty")
+    if counterparty:
+        known = find_counterparty(counterparty)
+        if known:
+            counterparty = known["name"]
+
+    tx_type = arguments.get("tx_type")
+    asks_outgoing = bool(re.search(
+        r"\b(?:расход\w*|трат\w*|потрат\w*|списан\w*|ушл\w*|заплатил\w*|оплатил\w*|платил\w*)", query
+    ))
+    asks_incoming = bool(re.search(
+        r"\b(?:поступлен\w*|зачислен\w*|пришл\w*|перечислил\w*\s+(?:мне|нам))", query
+    ))
+    if asks_outgoing and asks_incoming:
+        tx_type = "both"
+    elif asks_outgoing:
+        tx_type = "outgoing"
+    elif asks_incoming:
+        tx_type = "incoming"
+    elif tx_type not in ("incoming", "outgoing", "both"):
+        tx_type = session_state.get("last_tx_type") or "both"
+
+    list_requested = bool(re.search(r"\b(?:список|операции|выписку|транзакции)\b", query))
+    summary_requested = bool(re.search(
+        r"\b(?:траты|расход\w*|потрат\w*|ушл\w*|списан\w*|итог\w*|сводк\w*|оборот\w*)\b", query
+    ))
+    if summary_requested and not list_requested:
+        view = "totals"
+    elif list_requested:
+        view = "list"
+    explicit_all_accounts = bool(re.search(r"\b(?:все счета|по всем счетам|всех счетах)\b", query))
+    main_account = get_bank_state()["account"]["reference"]
+    try:
+        result = get_transactions(
+            period=period,
+            category=category,
+            counterparty=counterparty,
+            tx_type=tx_type,
+            currency=arguments.get("currency"),
+            limit=100,
+            account_reference=None if explicit_all_accounts else main_account,
+        )
+    except PaymentError as error:
+        return error.detail, [], None
+
+    session_state["last_intent"] = "transactions"
+    session_state["last_period"] = (
+        " ".join((result["period"]["from"], result["period"]["to"]))
+        if result["period"] else None
+    )
+    session_state["last_counterparty"] = counterparty
+    session_state["last_category"] = category
+    session_state["last_tx_type"] = tx_type
+    session_state["last_view"] = view
+
+    if view == "list" and result["count"] == 0:
+        rendered = "За выбранный период операций с такими фильтрами нет."
+    elif view == "list":
+        rows = []
+        for index, item in enumerate(result["transactions"], start=1):
+            shown_date = date.fromisoformat(item["date"]).strftime("%d.%m.%Y")
+            sign = "+" if item["amount_minor"] > 0 else "−"
+            rows.append(
+                f"{index}. {shown_date} · {item['name']} · {item['purpose']} · {sign}"
+                f"{_format_money_minor(abs(item['amount_minor']), item['currency'])}"
+            )
+            listed_items = arguments.setdefault("_listed_items", [])
+            listed_items.append(ListedBankItem(
+                "operation", item, item["currency"], item["account_reference"],
+            ))
+        rendered = "Операции в демовыписке:\n" + "\n".join(rows)
+    else:
+        totals = result["totals"]
+        rendered = "\n".join(
+            f"{code}: Поступления: {_format_money_minor(values['incoming_minor'], code)}; "
+            f"Списания: {_format_money_minor(values['outgoing_minor'], code)}; "
+            f"чистый поток: {_format_money_minor(values['net_minor'], code)}; операций: {values['count']}."
+            for code, values in sorted(totals.items())
+        ) or "За выбранный период операций нет."
+        if result["period"]:
+            first = date.fromisoformat(result["period"]["from"])
+            last = date.fromisoformat(result["period"]["to"])
+            rendered = f"Сводка с {first:%d.%m.%Y} по {last:%d.%m.%Y}\n\n{rendered}"
+    return rendered, [
+        f"В Python отфильтровано и рассчитано операций: {result['count']}."
+    ], None
+
+
+def _format_money_minor(amount_minor: int, currency: str) -> str:
+    sign = "−" if amount_minor < 0 else ""
+    amount = format_amount(abs(amount_minor)).removesuffix(" BYN")
+    return f"{sign}{amount} {currency}"
+
+
 def _expense_rows(bank: dict, categories: list[str]) -> list[tuple[str, int, int]]:
+    result = get_transactions(
+        tx_type="outgoing", account_reference=bank["account"]["reference"],
+        group_by="category", limit=500,
+    )
+    grouped = {item["name"]: item for item in result["groups"].get("BYN", [])}
     rows = []
     for name in categories:
-        items = [
-            item for item in bank["operations"]
-            if item["amount_minor"] < 0 and expense_kind(item["purpose"]) == name
-        ]
-        rows.append((name, sum(-item["amount_minor"] for item in items), len(items)))
+        values = grouped.get(name, {})
+        rows.append((name, values.get("amount_minor", 0), values.get("count", 0)))
     return rows
 
 
@@ -371,11 +601,16 @@ def _expense_reply(bank: dict, categories: list[str]) -> list[str]:
 
 
 def _expense_breakdown(bank: dict) -> str:
-    rows = [row for row in _expense_rows(bank, list(EXPENSE_CATEGORIES)) if row[2]]
+    result = get_transactions(
+        tx_type="outgoing", account_reference=bank["account"]["reference"],
+        group_by="category", limit=500,
+    )
+    groups = result["groups"].get("BYN", [])
+    rows = [(item["name"], item["amount_minor"], item["count"]) for item in groups]
     if not rows:
         return "В демовыписке нет списаний по категориям расходов."
     parts = [f"{name} — {format_amount(total)}" for name, total, _ in rows]
-    total = sum(row[1] for row in rows)
+    total = result["totals"].get("BYN", {}).get("outgoing_minor", 0)
     return f"Расходы по демовыписке: {', '.join(parts)}. Всего {format_amount(total)}."
 
 
@@ -409,6 +644,23 @@ def reply_to(
             "или «Повтори последний платёж Кварталу».",
             [], None,
         )
+    if tool == "clarify":
+        questions = {
+            "period": "За какой период нужны данные?",
+            "direction": "Нужны поступления, списания или все операции?",
+            "counterparty": "По какому получателю или контрагенту проверить операции? Укажите название или УНП.",
+            "amount": "На какую сумму была операция? Если помните дату, укажите её тоже.",
+            "purpose": "Какое назначение платежа нужно проверить?",
+            "operation_or_document": "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?",
+            "task": (
+                "Я помогаю со счетами, выпиской и платёжными поручениями демобанка. "
+                "Например: «Какие траты за декабрь?», «Какой остаток на счёте?» или "
+                "«Покажи поступления за прошлый месяц»."
+            ),
+        }
+        focus = tool_args.get("focus")
+        if focus in questions:
+            return questions[focus], ["Для этого запроса нужно уточнить один параметр."], None
     if "где" in query:
         if "выписк" in query:
             return "Откройте «Выписка» и выберите нужный счёт и период.", ["Раздел банковской выписки."], None
@@ -425,6 +677,14 @@ def reply_to(
             title, _ = place
             return (f"Раздел «{title}» — в боковом меню слева.",
                     [f"База знаний: раздел «{title}»."], None)
+    if re.search(
+        r"что\s+(?:будет|если)|\bесли\b.{0,80}\b(?:оплат|плат|куп|закуп|потрат)"
+        r"|\bхватит\b.{0,80}\b(?:денег|средств|до конца)"
+        r"|\bмогу ли\b.{0,80}(?:позволить|оплат|куп|закуп)|позволить себе",
+        query,
+    ):
+        reply, steps = forecast_scenario_reply(message)
+        return reply, steps, None
     if re.search(r"до конца месяца|прогноз (?:остатка|баланса)|хватит.*предстоящ", query):
         reply, steps = forecast_reply()
         return reply, steps, None
@@ -529,6 +789,11 @@ def reply_to(
             "amount": "На какую сумму была операция? Если помните дату, укажите её тоже.",
             "purpose": "Какое назначение платежа нужно проверить?",
             "operation_or_document": "Что посмотреть: проведённые операции в выписке или статусы платёжных поручений?",
+            "task": (
+                "Я помогаю со счетами, выпиской и платёжными поручениями демобанка. "
+                "Например: «Какие траты за декабрь?», «Какой остаток на счёте?» или "
+                "«Покажи поступления за прошлый месяц»."
+            ),
         }
         if focus in questions:
             return questions[focus], ["Для этого запроса нужно уточнить один параметр."], None
@@ -542,7 +807,12 @@ def reply_to(
 def banking_turn(
     message: str, context_tool: str | None = None, listed_items: list[ListedBankItem] | None = None,
     *, operation_state: list[OperationFilters] | None = None,
+    history: tuple[dict, ...] | list[dict] = (),
+    session_state: dict | None = None,
 ) -> tuple[str, list[str], dict | None, PaymentInput | None]:
+    clear_tool_call()
+    listed_items = listed_items if listed_items is not None else []
+    session_state = session_state or {}
     query = message.casefold()
     if CAPABILITIES_QUERY.fullmatch(query):
         reply, steps, payment = reply_to(message)
@@ -554,12 +824,80 @@ def banking_turn(
         reply, steps, payment = reply_to(message, listed_items=listed_items, operation_state=operation_state)
         return reply, steps, payment, None
     arguments: dict = {}
-    tool = choose_bank_tool(message, context_tool, arguments=arguments)
+    tool = choose_bank_tool(
+        message, context_tool, arguments=arguments, history=history, session_state=session_state,
+    )
+    scenario_query = bool(re.search(
+        r"что\s+(?:будет|если)|\bесли\b.{0,80}\b(?:оплат|плат|куп|закуп|потрат)"
+        r"|\bхватит\b.{0,80}\b(?:денег|средств|до конца)"
+        r"|\bмогу ли\b.{0,80}(?:позволить|оплат|куп|закуп)|позволить себе",
+        query,
+    ))
+    if scenario_query:
+        parsed = forecast_scenario_arguments(message)
+        tool = "scenario_forecast"
+        arguments.setdefault("days", parsed["days"])
+        if parsed["hypothetical_expenses"]:
+            arguments["hypothetical_expenses"] = parsed["hypothetical_expenses"]
+        else:
+            arguments.setdefault("hypothetical_expenses", [])
+    try:
+        has_followup_period = statement_period(message) is not None
+    except ValueError:
+        has_followup_period = True
+    continuing_transactions = session_state.get("last_intent") == "transactions" and (
+        has_followup_period
+        or re.fullmatch(r"(?:а\s+)?по\s+этому\s+контрагенту[?.!]*", query)
+    )
+    if continuing_transactions:
+        tool = "statement"
+        arguments.setdefault("view", session_state.get("last_view", "totals"))
+        arguments.setdefault("tx_type", session_state.get("last_tx_type", "both"))
+    elif tool in (None, "clarify") and (
+        any(word in query for word in EXPENSE_WORDS)
+        or any(word in query for word in STATEMENT_WORDS)
+    ):
+        tool = "statement"
+        is_expense_question = any(word in query for word in EXPENSE_WORDS)
+        arguments.update({
+            "view": "totals" if is_expense_question else "list",
+            "tx_type": "outgoing" if is_expense_question else "both",
+        })
+    if tool in ("statement", "balance", "forecast", "scenario_forecast"):
+        _record_tool_call(tool, arguments, "started")
+        try:
+            function_result = _function_result(
+                message, tool, arguments, history=history, session_state=session_state,
+            )
+        except Exception as error:
+            _record_tool_call(tool, arguments, "error", type(error).__name__)
+            raise
+        _record_tool_call(tool, arguments, "completed")
+        if function_result is not None:
+            reply, steps, payment = function_result
+            listed_items.extend(arguments.get("_listed_items", ()))
+            if tool != "clarify":
+                steps = ["OpenRouter вызвал банковскую функцию, расчёты выполнены локально в Python.", *steps]
+            return reply, steps, payment, None
     if tool == "prepare_payment":
+        _record_tool_call(tool, arguments, "started")
         if re.search(r"\bне\s+(?:надо|нужно|хочу|создавай|делай|переводи|готовь)", query):
+            _record_tool_call(tool, arguments, "completed")
             return "Понял. Поручение не подготовлено.", [], None, None
+        _record_tool_call(tool, arguments, "completed")
         return "Кому заплатить? Напишите название компании или УНП.", [], None, PaymentInput()
-    reply, steps, payment = reply_to(message, tool, listed_items, tool_args=arguments, operation_state=operation_state)
+    if tool:
+        _record_tool_call(tool, arguments, "started")
+    try:
+        reply, steps, payment = reply_to(
+            message, tool, listed_items, tool_args=arguments, operation_state=operation_state,
+        )
+    except Exception as error:
+        if tool:
+            _record_tool_call(tool, arguments, "error", type(error).__name__)
+        raise
+    if tool:
+        _record_tool_call(tool, arguments, "completed")
     if tool and tool != "clarify":
         steps = ["OpenRouter выбрал инструмент по обезличенному вопросу.", *steps]
     return reply, steps, payment, None

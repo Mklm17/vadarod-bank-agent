@@ -729,20 +729,28 @@ async function loadFailureMode() {
   }
 }
 
+async function setDemoFailureMode(enabled) {
+  const response = await apiFetch("/api/demo/failure", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof result.detail === "string" ? result.detail : "Не удалось переключить режим сбоя.");
+  }
+  failureMode.checked = result.enabled;
+  failureStatus.textContent = result.enabled
+    ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
+    : "Режим сбоя выключен.";
+  return result.enabled;
+}
+
 failureMode.addEventListener("change", async () => {
   failureMode.disabled = true;
   try {
-    const response = await apiFetch("/api/demo/failure", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: failureMode.checked }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error("Failure mode request failed");
-    const result = await response.json();
-    failureStatus.textContent = result.enabled
-      ? "Режим сбоя включён: демобанк отвечает ошибкой 500."
-      : "Режим сбоя выключен.";
+    await setDemoFailureMode(failureMode.checked);
     await loadBank();
   } catch {
     failureMode.checked = !failureMode.checked;
@@ -783,7 +791,15 @@ function renderPayroll() {
   const payroll = bankState.payroll;
   if (!payroll) return;
   const employees = payroll.employees ?? [];
-  const total = employees.reduce((sum, employee) => sum + employee.amount_minor, 0);
+  const included = employees.filter((employee) => employee.included);
+  const total = included.reduce((sum, employee) => sum + employee.amount_minor, 0);
+  const payrollStatus = {
+    draft: "Черновик",
+    awaiting: "На подписи",
+    completed: "Выплачен",
+  }[payroll.status] ?? "Не сформирован";
+  const submitButton = document.querySelector("#payroll-submit");
+  submitButton.disabled = included.length === 0 || payroll.status !== "draft";
   document.querySelector("#payroll-summary").replaceChildren(
     dataRow(payroll.registry, `Включено: ${included.length} из ${employees.length} · выплата 5-го числа`, formatAmount(total) + " BYN", payrollStatus),
   );
@@ -1405,7 +1421,13 @@ const submit = form.querySelector('button[type="submit"]');
 const microphone = document.querySelector("#chat-microphone");
 const messages = document.querySelector("#messages");
 const status = document.querySelector("#chat-status");
-const prompts = [...document.querySelectorAll(".prompt")];
+const prompts = [...document.querySelectorAll(".prompt:not(.quick-demo)")];
+const quickDemos = [...document.querySelectorAll(".quick-demo")];
+const chatButtons = [...prompts, ...quickDemos];
+let quickDemoQueue = [];
+let disableFailureAfterChat = false;
+const auditLog = document.querySelector("#audit-log");
+const auditStatus = document.querySelector("#audit-status");
 const conversationId = crypto.randomUUID();
 let activeRecording = null;
 let voiceBusy = false;
@@ -1421,6 +1443,38 @@ const documentUse = document.querySelector("#document-use");
 documentReview.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
 });
+
+async function loadAudit() {
+  try {
+    const response = await apiFetch("/api/audit?limit=20", { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw new Error("Audit request failed");
+    const { entries } = await response.json();
+    auditLog.replaceChildren(...entries.map((entry) => {
+      const item = element("li", "audit-entry");
+      const time = new Date(entry.timestamp).toLocaleTimeString("ru-BY", {
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+      });
+      item.append(
+        element("strong", "", time + " · " + (entry.type ?? entry.event)),
+        element("span", "", "Статус: " + entry.status),
+      );
+      const details = [];
+      if (entry.parameters?.tool) details.push("Инструмент: " + entry.parameters.tool);
+      if (entry.parameters?.payment_id) details.push("Поручение № " + entry.parameters.payment_id);
+      if (entry.parameters?.http_status) details.push("HTTP " + entry.parameters.http_status);
+      if (details.length) item.append(element("small", "", details.join(" · ")));
+      return item;
+    }));
+    auditStatus.textContent = entries.length ? "Последние события этой демосессии." : "Событий пока нет.";
+  } catch {
+    auditStatus.textContent = "Не удалось загрузить аудит-лог.";
+  }
+}
+
+void loadAudit();
+window.setInterval(() => {
+  if (document.visibilityState === "visible") void loadAudit();
+}, 5000);
 
 async function enableDocuments() {
   try {
@@ -1594,10 +1648,52 @@ microphone.addEventListener("click", async () => {
 
 void enableVoice();
 
-function addMessage(author, text, fromUser = false, steps = []) {
+function traceValue(value) {
+  if (Array.isArray(value)) return value.join(", ");
+  if (value && typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+function renderTrace(trace) {
+  const details = element("details", "trace-details");
+  details.append(element("summary", "", "Как агент принял решение (Рентген шагов)"));
+  const intent = trace.recognized_intent ?? {};
+  details.append(element("p", "trace-intent", "Намерение: " + (intent.intent ?? "банковский запрос")));
+  if (intent.context_used) details.append(element("p", "trace-context", "Учтён контекст предыдущего сообщения."));
+  const parameters = Object.entries(intent.parameters ?? {}).map(
+    ([key, value]) => `${key}: ${traceValue(value)}`,
+  );
+  const steps = (trace.steps ?? []).map((step) => {
+    if (typeof step === "string") return step;
+    const label = step.tool
+      ? `Инструмент: ${step.tool}${step.arguments ? " · аргументы: " + traceValue(step.arguments) : ""}`
+      : step.action ?? "Шаг обработки";
+    return [label, step.source && "Источник: " + step.source, step.status && "Статус: " + step.status]
+      .filter(Boolean).join(" · ");
+  });
+  for (const [title, rows] of [
+    ["Распознанные параметры", parameters],
+    ["Шаги и источники", steps],
+    ["Проверки", trace.checks ?? []],
+    ["Допущения", trace.assumptions ?? []],
+  ]) {
+    if (!rows.length) continue;
+    const section = element("section", "trace-group");
+    section.append(element("strong", "", title));
+    const list = element("ul");
+    list.append(...rows.map((row) => element("li", "", row)));
+    section.append(list);
+    details.append(section);
+  }
+  return details;
+}
+
+function addMessage(author, text, fromUser = false, steps = [], trace = null) {
   const item = element("li", fromUser ? "message message-user" : "message");
   item.append(element("strong", "", author), element("p", "", text));
-  if (steps.length) {
+  if (!fromUser && trace) {
+    item.append(renderTrace(trace));
+  } else if (steps.length) {
     const explanation = element("details");
     const list = element("ol");
     list.append(...steps.map((step) => element("li", "", step)));
@@ -1769,9 +1865,12 @@ function appendDraft(message, payment) {
   const revision = bankState.revision;
   const card = element("div", "draft-preview");
   const open = element("button", "button secondary", "Открыть поручение № " + payment.id);
-  const approve = element("button", "button primary", "Подтвердить по СМС");
+  const approve = element("button", "button primary", "Подписать и отправить");
+  const cancel = element("button", "button secondary", "Отменить");
+  const notice = element("p", "chat-engine");
   open.type = "button";
   approve.type = "button";
+  cancel.type = "button";
   open.addEventListener("click", () => {
     const current = revision === bankState.revision && bankState.payments.find((item) => item.id === payment.id);
     if (current) showPayment(current, "", revision);
@@ -1783,19 +1882,40 @@ function appendDraft(message, payment) {
     showPayment(current, "", revision);
     if (current.status === "awaiting" && !paymentAction.hidden) sendSms();
   });
+  cancel.addEventListener("click", async () => {
+    cancel.disabled = true;
+    notice.textContent = "Отменяем поручение…";
+    try {
+      const response = await paymentFetch(payment.id, "cancel", revision);
+      if (await handleStalePayment(response)) return;
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Не удалось отменить поручение.");
+      await loadBank();
+      notice.textContent = "Поручение отклонено. Списание не выполнялось.";
+      approve.hidden = true;
+      cancel.hidden = true;
+    } catch (error) {
+      notice.textContent = error.message || "Не удалось отменить поручение.";
+      cancel.disabled = false;
+    }
+  });
   card.append(
     element("strong", "", payment.name),
     element("p", "", formatAmount(payment.amount_minor) + " " + bankState.account.currency + " · " + payment.purpose),
+    element("p", "chat-engine", "Счёт списания " + bankState.account.reference),
     element("p", "chat-engine", "Счёт получателя " + payment.reference + " · УНП " + payment.unp),
   );
+  for (const warning of payment.risk_warnings ?? []) {
+    card.append(element("p", "draft-warning", warning));
+  }
   if (payment.similar_payment_date) {
     card.append(element("p", "draft-warning", "Похожее списание было " + formatDate(payment.similar_payment_date) + "."));
   }
   if (payment.minimum_remaining) {
     card.append(element("p", "", "Условие платежа: остаток не ниже " + formatAmount(payment.minimum_remaining) + " BYN"));
   }
-  if (payment.status === "awaiting") card.append(approve);
-  card.append(open);
+  if (payment.status === "awaiting") card.append(approve, cancel);
+  card.append(open, notice);
   message.append(card);
   messages.scrollTop = messages.scrollHeight;
 }
@@ -1822,6 +1942,34 @@ for (const prompt of prompts) {
   prompt.addEventListener("click", () => {
     input.value = prompt.textContent.trim();
     form.requestSubmit();
+  });
+}
+
+for (const demo of quickDemos) {
+  demo.addEventListener("click", async () => {
+    const scripts = {
+      "analytics-context": ["Какие траты за декабрь 2026?", "А теперь за ноябрь 2026"],
+      "payment-shield": ["Повтори последний платёж Кварталу"],
+      cashflow: ["Что будет, если я сегодня оплачу счёт на 25000 BYN и ещё 800 BYN за аренду?"],
+    };
+    if (demo.dataset.demo === "api-failure") {
+      demo.disabled = true;
+      try {
+        await setDemoFailureMode(true);
+        disableFailureAfterChat = true;
+        input.value = "Какой остаток на счёте?";
+        form.requestSubmit();
+      } catch (error) {
+        status.textContent = error.message || "Не удалось запустить стресс-тест.";
+        demo.disabled = false;
+      }
+      return;
+    }
+    quickDemoQueue = [...(scripts[demo.dataset.demo] ?? [])];
+    if (quickDemoQueue.length) {
+      input.value = quickDemoQueue.shift();
+      form.requestSubmit();
+    }
   });
 }
 
@@ -1854,7 +2002,7 @@ form.addEventListener("submit", async (event) => {
   input.value = "";
   input.readOnly = true;
   submit.disabled = true;
-  for (const prompt of prompts) prompt.disabled = true;
+  for (const prompt of chatButtons) prompt.disabled = true;
   status.textContent = "Ждём ответ…";
 
   try {
@@ -1866,7 +2014,9 @@ form.addEventListener("submit", async (event) => {
     });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
-      throw new Error(typeof detail.detail === "string" ? detail.detail : "Сервис ответил ошибкой " + response.status + ".");
+      const error = new Error(typeof detail.detail === "string" ? detail.detail : "Сервис ответил ошибкой " + response.status + ".");
+      error.status = response.status;
+      throw error;
     }
     const result = await response.json();
     try {
@@ -1874,7 +2024,7 @@ form.addEventListener("submit", async (event) => {
     } catch {
       bankError.hidden = false;
     }
-    const reply = addMessage("Помощник", result.reply, false, result.steps);
+    const reply = addMessage("Помощник", result.reply, false, result.steps, result.trace);
     if (result.pending_payment) appendDraft(reply, result.pending_payment);
     if (result.pending_action) appendAction(reply, result.pending_action);
     if (result.cancelled_action_id) {
@@ -1883,6 +2033,7 @@ form.addEventListener("submit", async (event) => {
       }
     }
     appendSources(reply, result.sources ?? []);
+    void loadAudit();
     const modelLabels = {
       responded: "OpenRouter ответил",
       local: "Обработано в демобанке",
@@ -1897,15 +2048,30 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     pendingMessage.remove();
     input.value = message;
-    status.textContent = (error?.name === "TimeoutError"
-      ? "Банк не ответил вовремя."
-      : error instanceof Error && error.message !== "Failed to fetch"
-        ? error.message
-        : "Не удалось получить данные банка.") + " Повторите запрос или откройте выписку в меню.";
+    quickDemoQueue = [];
+    status.textContent = error?.status === 500
+      ? "Сервис демобанка временно недоступен. Операция не выполнена; запрос оставлен в поле ввода. Повторите позже."
+      : (error?.name === "TimeoutError"
+        ? "Банк не ответил вовремя."
+        : error instanceof Error && error.message !== "Failed to fetch"
+          ? error.message
+          : "Не удалось получить данные банка.") + " Повторите запрос или откройте выписку в меню.";
   } finally {
     input.readOnly = false;
     submit.disabled = false;
-    for (const prompt of prompts) prompt.disabled = false;
+    for (const prompt of chatButtons) prompt.disabled = false;
+    if (disableFailureAfterChat) {
+      disableFailureAfterChat = false;
+      try {
+        await setDemoFailureMode(false);
+      } catch {
+        failureStatus.textContent = "Не удалось автоматически выключить режим сбоя. Отключите его в настройках.";
+      }
+    }
+    if (quickDemoQueue.length) {
+      input.value = quickDemoQueue.shift();
+      setTimeout(() => form.requestSubmit(), 0);
+    }
     if (!document.querySelector("#assistant").hidden) input.focus();
   }
 });

@@ -8,7 +8,7 @@ from copy import deepcopy
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from threading import Lock
 from uuid import uuid4
 
@@ -42,6 +42,7 @@ DEMO_RECURRING_DEBITS = (
     (20, "Оплата поставщику", 173000),
     (28, "Аренда мастерской", 95000),
 )
+FORECAST_SAFE_BUFFER_MINOR = 100000
 
 PAYROLL_EMPLOYEES = (
     {"id": "EMP-001", "number": 1, "name": "Ланская Марина Сергеевна", "position": "Главный бухгалтер",
@@ -389,13 +390,6 @@ class DemoBank:
     revision: str = field(default_factory=lambda: uuid4().hex)
     action_previews: dict = field(default_factory=dict)
     payroll_history: dict = field(default_factory=dict)
-    other_accounts: list[dict] = field(default_factory=lambda: [row.copy() for row in OTHER_ACCOUNTS])
-    other_operations: dict = field(default_factory=lambda: {
-        key: [row.copy() for row in rows] for key, rows in OTHER_OPERATIONS.items()
-    })
-    credits: list[dict] = field(default_factory=lambda: [row.copy() for row in CREDIT_LINES])
-    deposits: list[dict] = field(default_factory=lambda: [row.copy() for row in DEPOSITS])
-    cards: list[dict] = field(default_factory=lambda: [row.copy() for row in CARDS])
     minimum_balance_minor: int = 0
 
 
@@ -528,6 +522,397 @@ def get_monthly_forecast() -> tuple[dict, list[dict], str]:
         return {**bank.account, "minimum_balance_minor": bank.minimum_balance_minor}, scheduled, end
 
 
+_MONTH_NAMES = (
+    ("январ", 1), ("феврал", 2), ("март", 3), ("апрел", 4), ("ма", 5),
+    ("июн", 6), ("июл", 7), ("август", 8), ("сентябр", 9), ("октябр", 10),
+    ("ноябр", 11), ("декабр", 12),
+)
+
+
+def _transaction_period(period: str | None) -> tuple[str, str] | None:
+    if not period:
+        return None
+    query = period.casefold().replace("ё", "е").strip()
+    today = date.fromisoformat(_bank_date())
+    if "этот месяц" in query or "текущий месяц" in query or "в этом месяце" in query:
+        month = today.replace(day=1)
+        end = today
+    elif "прошлый месяц" in query or "за прошлый месяц" in query or "прошлом месяце" in query:
+        end = today.replace(day=1) - timedelta(days=1)
+        month = end.replace(day=1)
+    else:
+        dates = re.findall(r"(?<!\d)20\d{2}-\d{2}-\d{2}(?!\d)", query)
+        if dates:
+            try:
+                first = date.fromisoformat(dates[0])
+                last = date.fromisoformat(dates[-1]) if len(dates) > 1 else first
+            except ValueError as error:
+                raise PaymentError(422, "Укажите корректные даты периода.") from error
+            if first > last:
+                raise PaymentError(422, "Дата начала периода позже даты окончания.")
+            return first.isoformat(), last.isoformat()
+        year_match = re.search(r"\b(20\d{2})\b", query)
+        month_number = next(
+            (number for stem, number in _MONTH_NAMES if re.search(r"\b" + stem + r"[а-я]*\b", query)),
+            None,
+        )
+        if month_number is None:
+            month_match = re.fullmatch(r"(20\d{2})-(0[1-9]|1[0-2])", query)
+            if not month_match:
+                raise PaymentError(422, "Не удалось определить период. Укажите месяц или даты в формате ГГГГ-ММ-ДД.")
+            year, month_number = int(month_match[1]), int(month_match[2])
+        else:
+            year = int(year_match[1]) if year_match else today.year - int(month_number > today.month)
+        month = date(year, month_number, 1)
+        end = date(year, month_number, monthrange(year, month_number)[1])
+    return month.isoformat(), end.isoformat()
+
+
+def get_transactions(
+    period: str | None = None,
+    category: str | None = None,
+    counterparty: str | None = None,
+    tx_type: str | None = None,
+    currency: str | None = None,
+    limit: int = 100,
+    account_reference: str | None = None,
+    group_by: str | None = None,
+    amount_minor: int | None = None,
+    reference: str | None = None,
+    categories: set[str] | frozenset[str] | None = None,
+    purpose_terms: tuple[str, ...] | list[str] | set[str] | None = None,
+) -> dict:
+    """Фильтрует демовыписки и считает точные итоги исключительно в Python."""
+    _guard()
+    if tx_type not in (None, "all", "both", "incoming", "outgoing"):
+        raise PaymentError(422, "Неизвестный тип операции.")
+    if currency and currency not in ("BYN", "RUB", "EUR", "USD"):
+        raise PaymentError(422, "Неизвестная валюта.")
+    if group_by not in (None, "category", "counterparty"):
+        raise PaymentError(422, "Неизвестная группировка операций.")
+    if not 1 <= limit <= 500:
+        raise PaymentError(422, "Лимит выборки должен быть от 1 до 500.")
+    bounds = _transaction_period(period)
+    bank = _session_bank()
+    needle = counterparty.casefold().strip() if counterparty else None
+    if needle:
+        matched = find_counterparty(counterparty)
+        if matched:
+            needle = matched["name"].casefold()
+    rows = []
+    with LOCK:
+        accounts = (bank.account, *bank.other_accounts)
+        for account in accounts:
+            if account_reference and account["reference"] != account_reference:
+                continue
+            code = account["currency"]
+            if currency and code != currency:
+                continue
+            entries = (bank.operations if account["reference"] == bank.account["reference"]
+                       else bank.other_operations.get(account["reference"], ()))
+            for operation in entries:
+                amount = operation["amount_minor"]
+                if bounds and not bounds[0] <= operation["date"] <= bounds[1]:
+                    continue
+                if tx_type == "incoming" and amount <= 0 or tx_type == "outgoing" and amount >= 0:
+                    continue
+                if amount_minor is not None and abs(amount) != amount_minor:
+                    continue
+                if reference and reference.casefold() not in str(
+                    operation.get("reference", operation.get("payment_id", ""))
+                ).casefold():
+                    continue
+                if needle and needle not in operation["name"].casefold():
+                    continue
+                if purpose_terms and not any(
+                    term.casefold() in operation["purpose"].casefold() for term in purpose_terms
+                ):
+                    continue
+                if categories and expense_kind(operation["purpose"]) not in categories:
+                    continue
+                if category and expense_kind(operation["purpose"]) != category:
+                    if category.casefold() not in operation.get("category", "").casefold():
+                        continue
+                rows.append({**operation, "currency": code, "account_reference": account["reference"]})
+    rows.sort(key=lambda operation: (operation["date"], operation.get("payment_id", "")), reverse=True)
+    totals = {}
+    grouped = {}
+    for row in rows:
+        code = row["currency"]
+        total = totals.setdefault(code, {
+            "incoming_minor": 0, "outgoing_minor": 0, "net_minor": 0, "count": 0,
+        })
+        amount = row["amount_minor"]
+        total["incoming_minor"] += max(amount, 0)
+        total["outgoing_minor"] += max(-amount, 0)
+        total["net_minor"] += amount
+        total["count"] += 1
+        if group_by and amount < 0:
+            label = (
+                row["name"] if group_by == "counterparty"
+                else expense_kind(row["purpose"]) or "Прочие расходы"
+            )
+            group = grouped.setdefault(code, {}).setdefault(label, {"amount_minor": 0, "count": 0})
+            group["amount_minor"] -= amount
+            group["count"] += 1
+    return {
+        "period": {"from": bounds[0], "to": bounds[1]} if bounds else None,
+        "filters": {"category": category, "counterparty": needle, "tx_type": tx_type, "currency": currency},
+        "totals": totals,
+        "months": sorted({row["date"][:7] for row in rows}, reverse=True),
+        "groups": {
+            code: [
+                {"name": name, **values}
+                for name, values in sorted(groups.items(), key=lambda item: item[1]["amount_minor"], reverse=True)
+            ]
+            for code, groups in grouped.items()
+        },
+        "transactions": rows[:limit],
+        "count": len(rows),
+    }
+
+
+def compare_transactions(
+    first_period: str,
+    second_period: str,
+    currency: str | None = None,
+    account_reference: str | None = None,
+) -> dict:
+    """Compares two filtered periods without moving arithmetic into presentation code."""
+    first = get_transactions(
+        period=first_period, currency=currency, account_reference=account_reference, limit=500,
+    )
+    second = get_transactions(
+        period=second_period, currency=currency, account_reference=account_reference, limit=500,
+    )
+    codes = first["totals"].keys() | second["totals"].keys()
+    differences = {
+        code: {
+            "incoming_minor": first["totals"].get(code, {}).get("incoming_minor", 0)
+            - second["totals"].get(code, {}).get("incoming_minor", 0),
+            "outgoing_minor": first["totals"].get(code, {}).get("outgoing_minor", 0)
+            - second["totals"].get(code, {}).get("outgoing_minor", 0),
+        }
+        for code in codes
+    }
+    return {
+        "first_period": first["period"],
+        "second_period": second["period"],
+        "first_totals": first["totals"],
+        "second_totals": second["totals"],
+        "differences": differences,
+    }
+
+
+def get_balance(currency: str | None = None) -> dict:
+    _guard()
+    if currency and currency not in ("BYN", "RUB", "EUR", "USD"):
+        raise PaymentError(422, "Неизвестная валюта.")
+    bank = _session_bank()
+    accounts = [account.copy() for account in (bank.account, *bank.other_accounts)
+                if not currency or account["currency"] == currency]
+    return {
+        "accounts": accounts,
+        "total_by_currency": {
+            code: sum(account["balance_minor"] for account in accounts if account["currency"] == code)
+            for code in sorted({account["currency"] for account in accounts})
+        },
+    }
+
+
+def get_forecast(days: int | None = None) -> dict:
+    """Считает известные регулярные списания на ближайшие дни."""
+    _guard()
+    horizon = 30 if days is None else days
+    if not 1 <= horizon <= 366:
+        raise PaymentError(422, "Период прогноза должен быть от 1 до 366 дней.")
+    today = date.fromisoformat(_bank_date())
+    end = today + timedelta(days=horizon - 1)
+    scheduled = []
+    for offset in range(horizon):
+        day = today + timedelta(days=offset)
+        for recurring_day, name, amount in DEMO_RECURRING_DEBITS:
+            if day.day == recurring_day:
+                scheduled.append({
+                    "date": day.isoformat(), "name": name, "amount_minor": amount,
+                    "currency": _session_bank().account["currency"],
+                })
+    record("account.forecast", result="found" if scheduled else "no_scheduled_data")
+    balance = _session_bank().account.copy()
+    total = sum(item["amount_minor"] for item in scheduled)
+    return {
+        "account": balance, "from": today.isoformat(), "to": end.isoformat(),
+        "scheduled": scheduled, "scheduled_total_minor": total,
+        "projected_balance_minor": balance["balance_minor"] - total,
+    }
+
+
+def analyze_cashflow_forecast(
+    hypothetical_expenses: list[dict] | None = None, days: int | None = None,
+) -> dict:
+    """Project liquid balances, scheduled debits, and user-provided expenses in BYN."""
+    _guard()
+    horizon = 30 if days is None else days
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or not 1 <= horizon <= 366:
+        raise PaymentError(422, "Период прогноза должен быть от 1 до 366 дней.")
+    expenses = hypothetical_expenses or []
+    if not isinstance(expenses, list) or len(expenses) > 10:
+        raise PaymentError(422, "Для сценария можно указать не более 10 расходов.")
+
+    today = date.fromisoformat(_bank_date())
+    forecast = get_forecast(horizon)
+    bank = _session_bank()
+    account_balances = []
+    total_liquid_minor = 0
+    for account in (bank.account, *bank.other_accounts):
+        rate = _rate(account["currency"], sell=False)
+        converted = int((Decimal(account["balance_minor"]) * rate).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP,
+        ))
+        account_balances.append({
+            "reference": account["reference"],
+            "currency": account["currency"],
+            "balance_minor": account["balance_minor"],
+            "byn_equivalent_minor": converted,
+        })
+        total_liquid_minor += converted
+
+    included_expenses = []
+    excluded_expenses = []
+    for expense in expenses:
+        if not isinstance(expense, dict):
+            raise PaymentError(422, "Проверьте параметры гипотетического расхода.")
+        currency = expense.get("currency", "BYN")
+        description = expense.get("description", "Гипотетический расход")
+        offset = expense.get("days_from_now", 0)
+        amount = expense.get("amount")
+        if (
+            currency not in ("BYN", "RUB", "EUR", "USD")
+            or not isinstance(description, str) or not description.strip() or len(description) > 100
+            or not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= 366
+            or isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal))
+        ):
+            raise PaymentError(422, "Проверьте сумму, валюту, описание и срок расхода.")
+        try:
+            major = Decimal(str(amount))
+        except (InvalidOperation, ValueError) as error:
+            raise PaymentError(422, "Укажите корректную сумму гипотетического расхода.") from error
+        if (
+            not major.is_finite() or major <= 0 or major.as_tuple().exponent < -2
+            or major * 100 > 99_999_999_999
+        ):
+            raise PaymentError(422, "Сумма гипотетического расхода должна быть положительной, до 2 знаков.")
+        amount_minor = int((major * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        rate = _rate(currency, sell=True)
+        byn_minor = int((Decimal(amount_minor) * rate).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP,
+        ))
+        row = {
+            "description": description.strip(),
+            "amount_minor": amount_minor,
+            "currency": currency,
+            "byn_equivalent_minor": byn_minor,
+            "days_from_now": offset,
+        }
+        (included_expenses if offset < horizon else excluded_expenses).append(row)
+
+    known_total = forecast["scheduled_total_minor"]
+    hypothetical_total = sum(item["byn_equivalent_minor"] for item in included_expenses)
+    projected = total_liquid_minor - known_total - hypothetical_total
+    safe_threshold = max(bank.minimum_balance_minor, FORECAST_SAFE_BUFFER_MINOR)
+    warnings = []
+    if projected < 0:
+        warnings.append(f"Прогноз показывает кассовый разрыв {format_amount(-projected)}.")
+    elif projected < safe_threshold:
+        warnings.append(
+            f"Остаток ниже безопасного порога {format_amount(safe_threshold)}."
+        )
+
+    assumptions = [
+        "Новых поступлений и незапланированных списаний до конца периода не будет.",
+        "Остатки в валютах оценены в BYN по демонстрационным курсам покупки; фактический обмен не выполнялся.",
+        "Учитываются только регулярные списания из календаря демобанка; налоги и иные обязательства не заданы.",
+        f"Безопасный порог прогноза — не ниже {format_amount(safe_threshold)}.",
+    ]
+    if excluded_expenses:
+        assumptions.append("Расходы позже горизонта прогноза перечислены, но в расчёт не включены.")
+
+    record(
+        "account.scenario_forecast",
+        result="warning" if warnings else "clear",
+        days=horizon,
+        hypothetical_count=len(included_expenses),
+        warning_count=len(warnings),
+    )
+    return {
+        "from": forecast["from"],
+        "to": forecast["to"],
+        "days": horizon,
+        "accounts": account_balances,
+        "total_liquid_minor": total_liquid_minor,
+        "scheduled": forecast["scheduled"],
+        "scheduled_total_minor": known_total,
+        "hypothetical_expenses": included_expenses,
+        "hypothetical_total_minor": hypothetical_total,
+        "excluded_expenses": excluded_expenses,
+        "projected_balance_minor": projected,
+        "safe_threshold_minor": safe_threshold,
+        "warnings": warnings,
+        "assumptions": assumptions,
+    }
+
+
+def get_monthly_forecast_data() -> dict:
+    today = date.fromisoformat(_bank_date())
+    return get_forecast(monthrange(today.year, today.month)[1] - today.day + 1)
+
+
+def get_payments(
+    statuses: set[str] | frozenset[str] | None = None,
+    number: int | None = None,
+    amount_minor: int | None = None,
+    limit: int = 100,
+    period: str | None = None,
+    counterparty: str | None = None,
+    purpose_terms: tuple[str, ...] | list[str] | set[str] | None = None,
+) -> dict:
+    _guard()
+    valid_statuses = {"draft", "awaiting", "completed", "cancelled"}
+    if statuses and not statuses <= valid_statuses:
+        raise PaymentError(422, "Неизвестный статус платёжного поручения.")
+    if not 1 <= limit <= 500:
+        raise PaymentError(422, "Лимит выборки должен быть от 1 до 500.")
+    bounds = _transaction_period(period)
+    needle = counterparty.casefold().strip() if counterparty else None
+    if needle:
+        matched = find_counterparty(counterparty)
+        if matched:
+            needle = matched["name"].casefold()
+    rows = [
+        payment for payment in _session_bank().payments
+        if (not statuses or payment["status"] in statuses)
+        and (number is None or int(payment["id"]) == number)
+        and (amount_minor is None or payment["amount_minor"] == amount_minor)
+        and (not bounds or bounds[0] <= payment["date"] <= bounds[1])
+        and (not needle or needle in payment["name"].casefold())
+        and (not purpose_terms or any(
+            term.casefold() in payment["purpose"].casefold() for term in purpose_terms
+        ))
+    ]
+    totals_by_status = {}
+    for payment in rows:
+        status = payment["status"]
+        total = totals_by_status.setdefault(status, {"count": 0, "amount_minor": 0})
+        total["count"] += 1
+        total["amount_minor"] += payment["amount_minor"]
+    return {
+        "payments": rows[:limit],
+        "count": len(rows),
+        "amount_minor": sum(payment["amount_minor"] for payment in rows),
+        "by_status": totals_by_status,
+    }
+
+
 def _find_payment(payment_id: str) -> dict:
     for payment in _session_bank().payments:
         if payment["id"] == payment_id:
@@ -607,13 +992,76 @@ def _insert_draft(fields: dict, status: str = "awaiting") -> dict:
     return draft.copy()
 
 
+def _payment_risk_warnings(counterparty: dict, amount: int) -> list[str]:
+    bank = _session_bank()
+    today = date.fromisoformat(_bank_date())
+    recipient = re.sub(r"[^а-яёa-z0-9]+", "", counterparty["name"].casefold())
+    history = []
+    for operation in bank.operations:
+        if operation["amount_minor"] >= 0:
+            continue
+        name = re.sub(r"[^а-яёa-z0-9]+", "", operation["name"].casefold())
+        if name == recipient:
+            history.append((operation, -operation["amount_minor"]))
+
+    warnings = []
+    recent = []
+    for operation, historical_amount in history:
+        try:
+            operation_date = date.fromisoformat(operation["date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if timedelta(0) <= today - operation_date <= timedelta(days=7):
+            recent.append((operation, historical_amount))
+
+    close_amount = max(500, amount // 10)
+    duplicate = next(
+        (operation for operation, historical_amount in recent
+         if abs(historical_amount - amount) <= close_amount),
+        None,
+    )
+    if duplicate:
+        warnings.append(
+            f"Возможный дубль: за последние 7 дней уже было списание этому получателю "
+            f"{format_amount(-duplicate['amount_minor'])} ({duplicate['date']})."
+        )
+
+    if history:
+        average = sum(value for _, value in history) / len(history)
+        if amount > 2 * average:
+            warnings.append(
+                f"Сумма более чем вдвое выше среднего платежа этому получателю "
+                f"({format_amount(round(average))})."
+            )
+
+    scheduled = get_forecast(30)["scheduled_total_minor"]
+    remaining = bank.account["balance_minor"] - amount
+    if remaining < scheduled:
+        warnings.append(
+            f"После платежа останется {format_amount(remaining)}, меньше известных "
+            f"обязательных списаний на 30 дней ({format_amount(scheduled)})."
+        )
+
+    record(
+        "payment.risk_check",
+        result="warning" if warnings else "clear",
+        amount_minor=amount,
+        warning_count=len(warnings),
+    )
+    return warnings
+
+
 def _check_funds(amount: int, minimum_remaining: int = 0) -> None:
     bank = _session_bank()
     balance = bank.account["balance_minor"]
     minimum_remaining = max(minimum_remaining, bank.minimum_balance_minor)
     record("account.balance.check", result="insufficient" if amount > balance else "sufficient")
     if amount > balance:
-        raise PaymentError(409, f"На счёте доступно {format_amount(balance)}.")
+        raise PaymentError(
+            409,
+            f"На основном счёте доступно {format_amount(balance)}. "
+            "Проверьте другой счёт или скорректируйте сумму.",
+        )
     if balance - amount < minimum_remaining:
         raise PaymentError(409, f"После платежа останется {format_amount(balance - amount)}. "
                                 f"Указанный резерв {format_amount(minimum_remaining)}.")
@@ -645,6 +1093,7 @@ def create_payment_draft(
     _guard()
     bank = _session_bank()
     with LOCK:
+        risk_warnings = _payment_risk_warnings(counterparty, amount)
         steps = []
         if awaiting:
             _check_funds(amount, minimum_remaining)
@@ -652,6 +1101,8 @@ def create_payment_draft(
             if minimum_remaining:
                 left = bank.account["balance_minor"] - amount
                 steps.append(f"После платежа останется {format_amount(left)}, резерв {format_amount(minimum_remaining)} соблюдён.")
+        if risk_warnings:
+            steps.append(f"Финансовый щит: {len(risk_warnings)} предупреждение(й).")
         for payment in bank.payments:
             same_recipient = all(payment[key] == counterparty[key] for key in ("name", "reference", "unp", "bic"))
             if (
@@ -664,10 +1115,11 @@ def create_payment_draft(
                 if awaiting and payment["status"] == "draft":
                     _send_to_signature(payment)
                 steps.append("Найдено совпадающее поручение.")
-                return _payment_view(payment), steps
+                return {**_payment_view(payment), "risk_warnings": risk_warnings}, steps
         stage = "awaiting" if awaiting else "draft"
         draft = _insert_draft(
-            {**counterparty, "amount_minor": amount, "purpose": purpose, "minimum_remaining": minimum_remaining}, stage
+            {**counterparty, "amount_minor": amount, "purpose": purpose, "minimum_remaining": minimum_remaining,
+             "risk_warnings": risk_warnings}, stage
         )
         steps.append(f"Создан черновик № {draft['id']}.")
         return _payment_view(draft), steps

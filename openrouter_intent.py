@@ -1,6 +1,7 @@
 """Выбор банковского инструмента по обезличенному запросу."""
 
 import json
+import math
 import os
 import re
 from contextvars import ContextVar
@@ -42,7 +43,7 @@ TOOL_FIELDS = {
     "statement": {"direction": DIRECTIONS},
     "operation_lookup": {"direction": DIRECTIONS},
 }
-TOOLS = [
+LEGACY_TOOLS = [
     {"type": "function", "function": {
         "name": name, "description": description,
         "parameters": {"type": "object", "properties": {
@@ -52,6 +53,85 @@ TOOLS = [
     }}
     for name, description in TOOL_DESCRIPTIONS.items()
 ]
+FUNCTION_TOOLS = [
+    {"type": "function", "function": {
+        "name": "get_transactions",
+        "description": "Получить операции, отфильтровать их и посчитать точные суммы. Все данные возвращает банковский инструмент.",
+        "parameters": {"type": "object", "properties": {
+            "view": {"type": "string", "enum": ["list", "totals", "compare", "top", "lookup"]},
+            "period": {"type": "string", "description": "Период запроса, если указан."},
+            "category": {"type": "string", "description": "Категория расхода, если указана."},
+            "tx_type": {"type": "string", "enum": ["incoming", "outgoing", "both"]},
+            "currency": {"type": "string", "enum": ["BYN", "RUB", "EUR", "USD"]},
+            "counterparty_present": {"type": "boolean"},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "get_balance",
+        "description": "Получить текущие остатки по счетам.",
+        "parameters": {"type": "object", "properties": {
+            "currency": {"type": "string", "enum": ["BYN", "RUB", "EUR", "USD"]},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "get_forecast",
+        "description": "Рассчитать известные регулярные списания и прогноз остатка.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 366},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "analyze_cashflow_forecast",
+        "description": "Смоделировать остаток с известными обязательными списаниями и заданными пользователем гипотетическими расходами. Расчёты выполняются в Python.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "minimum": 1, "maximum": 366},
+            "hypothetical_expenses": {"type": "array", "maxItems": 10, "items": {
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number", "exclusiveMinimum": 0},
+                    "currency": {"type": "string", "enum": ["BYN", "RUB", "EUR", "USD"]},
+                    "description": {"type": "string"},
+                    "days_from_now": {"type": "integer", "minimum": 0, "maximum": 366},
+                },
+                "required": ["amount", "description", "days_from_now"],
+                "additionalProperties": False,
+            }},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "create_payment_draft",
+        "description": "Подготовить поручение; подтверждение по СМС и списание выполняются отдельно пользователем.",
+        "parameters": {"type": "object", "properties": {
+            "recipient_present": {"type": "boolean"},
+            "amount_present": {"type": "boolean"},
+            "purpose_present": {"type": "boolean"},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "execute_payment",
+        "description": "Проверить намерение провести существующее поручение. Никогда не обходить подтверждение по СМС.",
+        "parameters": {"type": "object", "properties": {
+            "payment_id_present": {"type": "boolean"},
+        }, "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "clarify",
+        "description": "Задать короткий уточняющий вопрос, если данных недостаточно или запрос не банковский.",
+        "parameters": {"type": "object", "properties": {
+            "focus": {"type": "string", "enum": list(CLARIFICATION_FIELDS)},
+        }, "additionalProperties": False},
+    }},
+]
+TOOLS = FUNCTION_TOOLS
+TOOL_ALIASES = {
+    "get_transactions": "statement",
+    "get_balance": "balance",
+    "get_forecast": "forecast",
+    "analyze_cashflow_forecast": "scenario_forecast",
+    "create_payment_draft": "prepare_payment",
+    "execute_payment": "payment_status",
+    "clarify": "clarify",
+}
 
 # Только общеупотребительные слова, необходимые для сохранения структуры вопроса.
 PUBLIC_WORDS = frozenset("""
@@ -98,23 +178,36 @@ SIGNALS = {
     "нет": ("не", "нет"),
 }
 SYSTEM_PROMPT = (
-    "Ты выбираешь действие помощника бизнес-банка. Вызови ровно один инструмент. "
-    "Учитывай смысл вопроса, продолжение диалога, разговорные слова и ошибки диктовки. "
-    "Аргументы выбирай только из схемы инструмента. Указывай направление, когда оно ясно. "
-    "Даты, суммы, имена и реквизиты остаются на сервере. Маркеры обозначают их наличие. "
-    "Вопрос о назначении, получателе или отдельной сумме — operation_lookup. "
-    "Поступления, списания или движение денег за период в целом — summary. "
-    "«Как двигались деньги за [период]?» и «какими были обороты?» — summary. "
-    "запрос списка строк выписки — statement. Сравнение двух периодов — compare_periods. "
-    "«Кому больше всего заплатил?» — top_expenses. "
-    "Просьба подготовить новый платёж — prepare_payment. «Поручение уже подтверждено?» — payment_status. "
-    "При неоднозначности выбери clarify и одно недостающее поле: period, direction, counterparty, "
-    "amount, purpose, operation_or_document или task. Например, «покажи мои платежи» — operation_or_document, "
-    "«что за списание?» — amount. Для отказа и постороннего запроса используй clarify без аргументов. "
-    "Не выдумывай данные и не отвечай текстом. Подготовка поручения не проводит платёж."
+    "Ты маршрутизатор Tool Calling помощника бизнес-банка. Всегда вызови ровно одну функцию, "
+    "никогда не выдумывай банковские факты и не отвечай обычным текстом. "
+    "Понимай синонимы и разговорные слова: траты/расходы/списания, деньги/остаток, "
+    "покажи/глянь/посчитай/сколько ушло. Понимай месяцы по-русски, «в этом месяце», "
+    "«за прошлый месяц» и даты. "
+    "Продолжай незавершённый запрос по переданному состоянию диалога: фразы "
+    "«а теперь за ноябрь», «а по этому контрагенту?», «повтори его» наследуют действие "
+    "и все не заменённые фильтры. Не подменяй явно названный новый фильтр. "
+    "Для данных выписки используй get_transactions: список или итоги — view list/totals; "
+    "конкретное списание — lookup; сравнение — compare; крупнейшие расходы — top. "
+    "Остаток — get_balance, регулярный календарь — get_forecast. Вопрос «хватит ли денег» "
+    "или сценарий «что если» направляй в analyze_cashflow_forecast; передавай валюту, описание "
+    "и срок гипотетических расходов; суммы передавай в привычных денежных единицах (1500 BYN), "
+    "не пересчитывай в копейки и не выполняй расчёты. "
+    "Новый платёж — create_payment_draft. Эта функция не проводит списание: для него всегда "
+    "нужно отдельное подтверждение пользователем по СМС. execute_payment лишь маршрутизирует "
+    "запрос и не может обходить подтверждение. "
+    "Если фраза неполна и состояние не даёт безопасно восстановить намерение, вызови clarify. "
+    "На «переведи денег» не угадывай получателя или сумму. При пустом поиске также уточни критерий. "
+    "На запрос вне банковской темы вызови clarify с task. Имена, суммы и реквизиты могут быть "
+    "скрыты как приватные маркеры; не пытайся их восстановить."
 )
 
-def _intent_prompt(message: str, context: str | None = None) -> str:
+def _intent_prompt(
+    message: str,
+    context: str | None = None,
+    *,
+    history: tuple[dict, ...] | list[dict] = (),
+    session_state: dict | None = None,
+) -> str:
     query = message.casefold()
     sanitized = re.sub(r"(?:«[^»]*»|\"[^\"\n]*\")", " […] ", query)
     sanitized = re.sub(r"\bназначение\s*:.*", "назначение […]", sanitized, flags=re.DOTALL)
@@ -145,11 +238,36 @@ def _intent_prompt(message: str, context: str | None = None) -> str:
         labels.insert(0, "Текущий сценарий: " + context + ". Новый вопрос:")
     if not any(label not in ("[…]", "нет") for label in labels):
         return ""
-    return " ".join(labels[:48])
+    state = session_state or {}
+    summary = {
+        "last_intent": state.get("last_intent"),
+        "last_period": state.get("last_period"),
+        "last_counterparty": "known locally" if state.get("last_counterparty") else None,
+        "last_category": state.get("last_category"),
+        "last_draft_id": "present" if state.get("last_draft_id") else None,
+        "last_tx_type": state.get("last_tx_type"),
+    }
+    recent = []
+    for item in history[-12:]:
+        role = item.get("role")
+        content = item.get("content", "")
+        if role in ("user", "assistant") and isinstance(content, str):
+            recent.append(f"{role}: {_intent_prompt(content) or '[bank response]'}")
+    context_block = f"\nConversation state: {json.dumps(summary, ensure_ascii=True)}"
+    if recent:
+        context_block += "\nRecent sanitized turns:\n" + "\n".join(recent)
+    return " ".join(labels[:48]) + context_block
 
 
-def choose_bank_tool(message: str, context: str | None = None, *, arguments: dict | None = None) -> str | None:
-    prompt = _intent_prompt(message, context)
+def choose_bank_tool(
+    message: str,
+    context: str | None = None,
+    *,
+    arguments: dict | None = None,
+    history: tuple[dict, ...] | list[dict] = (),
+    session_state: dict | None = None,
+) -> str | None:
+    prompt = _intent_prompt(message, context, history=history, session_state=session_state)
     if not prompt:
         return None
     result = _completion(SYSTEM_PROMPT, prompt, {
@@ -163,9 +281,65 @@ def choose_bank_tool(message: str, context: str | None = None, *, arguments: dic
         name = function["name"]
         supplied = json.loads(function["arguments"])
         allowed = TOOL_FIELDS.get(name, {})
-        if name not in TOOL_DESCRIPTIONS or not isinstance(supplied, dict) or any(
-            key not in allowed or value not in allowed[key] for key, value in supplied.items()
-        ):
+        if name in TOOL_ALIASES:
+            allowed = {
+                "get_transactions": {"view", "period", "category", "tx_type", "currency", "counterparty_present"},
+                "get_balance": {"currency"},
+                "get_forecast": {"days"},
+                "analyze_cashflow_forecast": {"days", "hypothetical_expenses"},
+                "create_payment_draft": {"recipient_present", "amount_present", "purpose_present"},
+                "execute_payment": {"payment_id_present"},
+                "clarify": {"focus"},
+            }[name]
+        valid = (
+            name in TOOL_ALIASES and isinstance(supplied, dict)
+            and all(key in allowed for key in supplied)
+        )
+        if name in TOOL_ALIASES and name == "get_transactions":
+            valid = valid and supplied.get("view", "list") in ("list", "totals", "compare", "top", "lookup")
+            valid = valid and supplied.get("tx_type", "both") in ("incoming", "outgoing", "both")
+            valid = valid and supplied.get("currency", "BYN") in ("BYN", "RUB", "EUR", "USD")
+            valid = valid and (not supplied.get("category") or isinstance(supplied["category"], str))
+            valid = valid and (not supplied.get("period") or isinstance(supplied["period"], str))
+            valid = valid and (not supplied.get("counterparty_present") or isinstance(supplied["counterparty_present"], bool))
+        if name in TOOL_ALIASES and name == "get_balance":
+            valid = valid and supplied.get("currency", "BYN") in ("BYN", "RUB", "EUR", "USD")
+        if name in TOOL_ALIASES and name == "get_forecast":
+            days = supplied.get("days", 30)
+            valid = valid and isinstance(days, int) and 1 <= days <= 366
+        if name in TOOL_ALIASES and name == "analyze_cashflow_forecast":
+            days = supplied.get("days", 30)
+            expenses = supplied.get("hypothetical_expenses", [])
+            valid = (
+                valid and isinstance(days, int) and not isinstance(days, bool) and 1 <= days <= 366
+                and isinstance(expenses, list) and len(expenses) <= 10
+            )
+            for expense in (expenses if isinstance(expenses, list) else ()):
+                if not isinstance(expense, dict):
+                    valid = False
+                    break
+                amount = expense.get("amount")
+                valid = valid and (
+                    set(expense) <= {"amount", "currency", "description", "days_from_now"}
+                    and isinstance(amount, (int, float)) and not isinstance(amount, bool)
+                    and math.isfinite(amount) and amount > 0
+                    and expense.get("currency", "BYN") in ("BYN", "RUB", "EUR", "USD")
+                    and isinstance(expense.get("description"), str)
+                    and 0 < len(expense["description"]) <= 100
+                    and isinstance(expense.get("days_from_now"), int)
+                    and not isinstance(expense.get("days_from_now"), bool)
+                    and 0 <= expense["days_from_now"] <= 366
+                )
+        if name in TOOL_ALIASES and name in ("create_payment_draft", "execute_payment"):
+            valid = valid and all(isinstance(value, bool) for value in supplied.values())
+        if name in TOOL_ALIASES and name == "clarify":
+            valid = valid and supplied.get("focus") in CLARIFICATION_FIELDS
+        if name in TOOL_DESCRIPTIONS:
+            allowed = TOOL_FIELDS.get(name, {})
+            valid = isinstance(supplied, dict) and all(
+                key in allowed and value in allowed[key] for key, value in supplied.items()
+            )
+        if not valid:
             raise ValueError
     except (ValueError, KeyError, TypeError, IndexError):
         if result is not None:
@@ -174,7 +348,70 @@ def choose_bank_tool(message: str, context: str | None = None, *, arguments: dic
     MODEL_STATUS.set("responded")
     if arguments is not None:
         arguments.update(supplied)
-    return name
+    return TOOL_ALIASES.get(name, name)
+
+
+def compose_tool_response(
+    message: str,
+    result: dict,
+    *,
+    history: tuple[dict, ...] | list[dict] = (),
+    output_format: str | None = None,
+) -> str | None:
+    """Формулирует ответ только на основе результата, уже рассчитанного локально."""
+    sanitized_result = json.loads(json.dumps(result, ensure_ascii=False))
+    private_fields = {
+        "owner", "reference", "account_reference", "account_number",
+        "iban", "unp", "phone", "payment_id", "label",
+    }
+
+    def redact(value):
+        if isinstance(value, dict):
+            return {
+                key: "[скрыто]" if key.casefold() in private_fields else redact(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        if isinstance(value, str):
+            for name in sorted((*COUNTERPARTIES, *COUNTERPARTY_FORMS), key=len, reverse=True):
+                if name:
+                    value = re.sub(re.escape(name), "[контрагент]", value, flags=re.IGNORECASE)
+            return value
+        return value
+
+    sanitized_result = redact(sanitized_result)
+    messages = []
+    for item in history[-12:]:
+        role = item.get("role")
+        content = item.get("content", "")
+        if role in ("user", "assistant") and isinstance(content, str):
+            messages.append(f"{role}: {_intent_prompt(content) or '[ответ помощника]'}")
+    payload = {
+        "question": _intent_prompt(message),
+        "conversation": messages,
+        "tool_result": sanitized_result,
+    }
+    instructions = (
+        "Ты формулируешь краткий ответ пользователю банковского демо. "
+        "Используй только факты из tool_result, не выполняй расчёты и не добавляй новые числа, "
+        "даты, операции или реквизиты. Если данных нет, сообщи об этом прямо. "
+        "Не предлагай и не выполняй списание; платежи подтверждаются отдельно по СМС."
+    )
+    if output_format == "cashflow":
+        instructions += (
+            " Для прогноза строго выведи три раздела: «Вывод с цифрами», "
+            "«Факты из счетов и выписки», «Допущения и каких данных не хватает». "
+            "Отделяй гипотетические расходы от подтверждённых фактов; предупреждения о кассовом "
+            "разрыве и безопасном пороге не скрывай."
+        )
+    response = _completion(
+        instructions,
+        json.dumps(payload, ensure_ascii=False),
+        {}, 256, 0,
+    )
+    content = response.get("content") if isinstance(response, dict) else None
+    return content.strip() if isinstance(content, str) and content.strip() else None
 
 
 def _completion(

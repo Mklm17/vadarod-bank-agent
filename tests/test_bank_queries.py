@@ -6,7 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from bank_mock import EXPENSE_RULES, expense_kind, format_amount
+from assistant_data import forecast_scenario_arguments
+from bank_mock import EXPENSE_RULES, PaymentError, analyze_cashflow_forecast, expense_kind, format_amount
 from main import ChatRequest, chat
 
 
@@ -80,6 +81,35 @@ class BankQueryTests(unittest.TestCase):
         self.assertIn(format_amount(income), result.reply)
         self.assertIn(format_amount(expense), result.reply)
         self.assertIn(format_amount(income - expense), result.reply)
+
+    def test_scenario_forecast_uses_python_totals_and_separates_facts_from_assumptions(self):
+        question = "Что будет, если я сегодня оплачу счёт на 1500 BYN и ещё 800 BYN за аренду?"
+        arguments = forecast_scenario_arguments(question)
+        self.assertEqual([item["amount"] for item in arguments["hypothetical_expenses"]], [1500, 800])
+        self.assertEqual([item["days_from_now"] for item in arguments["hypothetical_expenses"]], [0, 0])
+
+        before = chat(ChatRequest(message="Какой остаток на счёте?")).bank_state["account"]["balance_minor"]
+        response = chat(ChatRequest(message=question))
+        self.assertIn("Вывод с цифрами:", response.reply)
+        self.assertIn("Факты из счетов и выписки:", response.reply)
+        self.assertIn("Допущения и каких данных не хватает:", response.reply)
+        self.assertIn("1 500,00 BYN", response.reply)
+        self.assertIn("800,00 BYN", response.reply)
+        self.assertEqual(response.bank_state["account"]["balance_minor"], before)
+        self.assertEqual(response.trace["recognized_intent"]["intent"], "scenario_forecast")
+        self.assertTrue(response.trace["assumptions"])
+
+    def test_scenario_forecast_rejects_invalid_expenses(self):
+        with self.assertRaises(PaymentError):
+            analyze_cashflow_forecast([{"amount": 0, "description": "Счёт", "days_from_now": 0}])
+
+    def test_scenario_forecast_warns_when_projection_creates_a_cash_gap(self):
+        result = analyze_cashflow_forecast(
+            [{"amount": 25000, "description": "Крупная закупка", "days_from_now": 0}],
+            days=30,
+        )
+        self.assertLess(result["projected_balance_minor"], 0)
+        self.assertTrue(any("кассовый разрыв" in warning for warning in result["warnings"]))
 
     def test_expense_category_matches_assignment_from_statement(self):
         result = chat(ChatRequest(message="Сколько ушло на доставку?"))
