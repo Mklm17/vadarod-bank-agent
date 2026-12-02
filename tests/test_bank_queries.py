@@ -2,6 +2,7 @@ import os
 import re
 import unittest
 from collections import Counter
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -74,13 +75,95 @@ class BankQueryTests(unittest.TestCase):
                 self.assertIsNone(result.pending_payment)
 
     def test_summary_totals_match_actual_snapshot(self):
-        result = chat(ChatRequest(message="Сделай сводку за ноябрь 2026"))
+        result = chat(ChatRequest(message="Подведи итоги за ноябрь 2026"))
         rows = [row for row in result.bank_state["operations"] if row["date"].startswith("2026-11")]
         income = sum(row["amount_minor"] for row in rows if row["amount_minor"] > 0)
         expense = -sum(row["amount_minor"] for row in rows if row["amount_minor"] < 0)
+        self.assertIn("Сводка с 01.11.2026 по 30.11.2026", result.reply)
         self.assertIn(format_amount(income), result.reply)
         self.assertIn(format_amount(expense), result.reply)
         self.assertIn(format_amount(income - expense), result.reply)
+
+    def test_category_expense_summary_is_limited_to_requested_month(self):
+        conversation = uuid4()
+        result = chat(ChatRequest(
+            message="Сколько ушло на доставку за ноябрь 2026", conversation_id=conversation,
+        ))
+        all_time = chat(ChatRequest(
+            message="Сколько ушло на доставку?", conversation_id=conversation,
+        ))
+        repeated_month = chat(ChatRequest(
+            message="Сколько ушло на доставку за ноябрь 2026", conversation_id=conversation,
+        ))
+        rows = [
+            row for row in result.bank_state["operations"]
+            if row["date"].startswith("2026-11-")
+            and row["amount_minor"] < 0
+            and expense_kind(row["purpose"]) == "Доставка"
+        ]
+        all_rows = [
+            row for row in result.bank_state["operations"]
+            if row["amount_minor"] < 0 and expense_kind(row["purpose"]) == "Доставка"
+        ]
+        month_total = -sum(row["amount_minor"] for row in rows)
+        all_time_total = -sum(row["amount_minor"] for row in all_rows)
+        month_expenses = -sum(
+            row["amount_minor"] for row in result.bank_state["operations"]
+            if row["date"].startswith("2026-11-") and row["amount_minor"] < 0
+        )
+        all_time_expenses = -sum(
+            row["amount_minor"] for row in result.bank_state["operations"] if row["amount_minor"] < 0
+        )
+        month_percentage = (
+            Decimal(month_total) * 100 / Decimal(month_expenses)
+        ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        all_time_percentage = (
+            Decimal(all_time_total) * 100 / Decimal(all_time_expenses)
+        ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        month_share = f"{month_percentage:.1f}".replace(".", ",") + "%"
+        all_time_share = f"{all_time_percentage:.1f}".replace(".", ",") + "%"
+
+        self.assertIn("с 01.11.2026 по 30.11.2026", result.reply)
+        self.assertIn(format_amount(month_total), result.reply)
+        self.assertIn(f"{month_share} от расходов", result.reply)
+        self.assertIn(f"операций: {len(rows)}", result.reply)
+        self.assertNotEqual(month_total, all_time_total)
+        self.assertNotIn(format_amount(all_time_total), result.reply)
+        self.assertIn(format_amount(all_time_total), all_time.reply)
+        self.assertIn(f"{all_time_share} от расходов", all_time.reply)
+        self.assertNotEqual(month_share, all_time_share)
+        self.assertEqual(result.reply, repeated_month.reply)
+
+    def test_expense_category_breakdown_percentages_use_selected_month(self):
+        result = chat(ChatRequest(message="Покажи расходы по категориям за ноябрь 2026"))
+        operations = [
+            row for row in result.bank_state["operations"]
+            if row["date"].startswith("2026-11-") and row["amount_minor"] < 0
+        ]
+        total_expenses = -sum(row["amount_minor"] for row in operations)
+        breakdown = result.expense_breakdown
+        self.assertIsNotNone(breakdown)
+        self.assertEqual(breakdown["period"], {"from": "2026-11-01", "to": "2026-11-30"})
+        currency_breakdown = next(group for group in breakdown["currencies"] if group["currency"] == "BYN")
+        self.assertEqual(currency_breakdown["total_minor"], total_expenses)
+        self.assertEqual(
+            sum(category["amount_minor"] for category in currency_breakdown["categories"]),
+            total_expenses,
+        )
+
+        self.assertIn("с 01.11.2026 по 30.11.2026", result.reply)
+        self.assertIn("Всего расходов по выписке", result.reply)
+        for category, _ in EXPENSE_RULES:
+            category_total = -sum(
+                row["amount_minor"] for row in operations
+                if expense_kind(row["purpose"]) == category
+            )
+            if category_total:
+                percentage = (
+                    Decimal(category_total) * 100 / Decimal(total_expenses)
+                ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                share = f"{percentage:.1f}".replace(".", ",") + "%"
+                self.assertIn(f"{category} — {format_amount(category_total)}, {share} от расходов", result.reply)
 
     def test_scenario_forecast_uses_python_totals_and_separates_facts_from_assumptions(self):
         question = "Что будет, если я сегодня оплачу счёт на 1500 BYN и ещё 800 BYN за аренду?"

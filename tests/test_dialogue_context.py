@@ -1,5 +1,6 @@
 import json
 import unittest
+from decimal import Decimal, ROUND_HALF_UP
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -48,27 +49,37 @@ class DialogueContextTests(unittest.TestCase):
         self.assertIn("01.11.2026", reply.reply)
 
     def test_local_statement_intent_overrides_model_clarification(self):
-        with patch("llm.choose_bank_tool", return_value="clarify"):
+        with patch("main.universal_agent_turn", return_value=("Уточните запрос", [], None)) as model:
             response = chat(ChatRequest(message="Какие траты за декабрь 2026?"))
-        self.assertIn("Сводка с 01.12.2026 по 31.12.2026", response.reply)
-        self.assertIn("операций", response.reply)
-        self.assertEqual(response.trace["recognized_intent"]["intent"], "statement")
+        model.assert_not_called()
+        self.assertIn("Расходы по выписке за период с 01.12.2026 по 31.12.2026", response.reply)
+        self.assertIn("Всего расходов по выписке", response.reply)
+        self.assertIn("% от расходов", response.reply)
 
-    def test_python_tool_call_returns_exact_bank_totals(self):
+    def test_monthly_expense_report_uses_exact_category_shares_without_model_math(self):
         tool_call = {"tool_calls": [{"type": "function", "function": {
             "name": "get_transactions",
             "arguments": json.dumps({"view": "totals", "period": "ноябрь 2026", "tx_type": "outgoing"}),
         }}]}
         with patch("openrouter_intent._completion", return_value=tool_call) as completion:
             response = chat(ChatRequest(message="Какие траты за ноябрь 2026?"))
-        self.assertEqual(completion.call_count, 1)
-        expected = sum(
-            -row["amount_minor"] for row in response.bank_state["operations"]
-            if row["date"].startswith("2026-11")
-            and row["amount_minor"] < 0
+        self.assertEqual(completion.call_count, 0)
+        operations = [
+            row for row in response.bank_state["operations"]
+            if row["date"].startswith("2026-11") and row["amount_minor"] < 0
+        ]
+        expected = -sum(row["amount_minor"] for row in operations)
+        delivery = -sum(
+            row["amount_minor"] for row in operations
+            if expense_kind(row["purpose"]) == "Доставка"
         )
-        self.assertIn("Списания: " + format_amount(expected), response.reply)
-        self.assertNotIn(str(expected), response.reply)
+        share = (
+            Decimal(delivery) * 100 / Decimal(expected)
+        ).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        expected_share = f"{share:.1f}".replace(".", ",") + "%"
+        self.assertIn("Расходы по выписке за период с 01.11.2026 по 30.11.2026", response.reply)
+        self.assertIn(f"Всего расходов по выписке — {format_amount(expected)}", response.reply)
+        self.assertIn(f"Доставка — {format_amount(delivery)}, {expected_share} от расходов", response.reply)
 
     def test_balance_tool_formats_minor_units_in_python(self):
         with patch("openrouter_intent.compose_tool_response") as compose:

@@ -1542,9 +1542,36 @@ function fillContextPrompts(containerId, prompts, className) {
 function updateAssistantContext(viewId) {
   const name = assistantContextNames[viewId] ?? "Деньги и события";
   const prompts = assistantContextPrompts[viewId] ?? assistantContextPrompts.overview;
+  const isAssistant = viewId === "assistant";
   document.querySelector("#assistant-context-name").textContent = name;
   document.querySelector("#copilot-context").textContent = name;
-  fillContextPrompts("#context-prompts", prompts, "context-prompt");
+  document.querySelector("#context-suggestions-title").textContent = isAssistant ? "Функции банка" : "Быстрый старт";
+  document.querySelector("#context-suggestions-hint").textContent = isAssistant
+    ? "Откройте нужный раздел карточкой с главной страницы"
+    : "Нажмите запрос, чтобы отправить его в чат";
+  if (isAssistant) {
+    const container = document.querySelector("#context-prompts");
+    const stories = [...document.querySelectorAll("#feature-stories-track .story-card")];
+    container.classList.add("context-feature-grid");
+    container.replaceChildren(...stories.map((story) => {
+      const card = story.cloneNode(true);
+      card.classList.remove("story-card");
+      card.classList.add("context-feature-card");
+      card.querySelectorAll("[id]").forEach((item) => item.removeAttribute("id"));
+      card.addEventListener("click", (event) => {
+        if (card.getAttribute("href") !== "#assistant") return;
+        event.preventDefault();
+        if (card.classList.contains("story-insights")) {
+          input.value = "Проанализируй расходы";
+        }
+        input.focus();
+      });
+      return card;
+    }));
+  } else {
+    document.querySelector("#context-prompts").classList.remove("context-feature-grid");
+    fillContextPrompts("#context-prompts", prompts, "context-prompt");
+  }
   fillContextPrompts("#copilot-prompts", prompts.slice(0, 3), "copilot-prompt");
 }
 
@@ -2366,31 +2393,46 @@ function appendGenerativeUI(message, result, userMessage) {
   }
 
   if (/расход|траты|потрат/.test(query)) {
-    const categories = new Map();
-    for (const operation of state.operations ?? []) {
-      if (operation.amount_minor >= 0) continue;
-      const category = operation.category || "Прочие списания";
-      categories.set(category, (categories.get(category) ?? 0) + Math.abs(operation.amount_minor));
-    }
-    const rows = [...categories.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-    if (rows.length) {
-      const total = rows.reduce((sum, [, value]) => sum + value, 0);
+    const breakdown = result.expense_breakdown;
+    if (breakdown?.currencies?.length) {
       const card = element("section", "generative-card");
       card.append(element("h3", "", "Расходы по категориям"));
-      for (const [category, value] of rows) {
-        const share = total ? Math.round(value / total * 100) : 0;
-        const row = element("div", "expense-row");
-        row.append(
-          element("div", "expense-label", category),
-          element("strong", "expense-value", formatAmount(value) + " BYN"),
+      for (const group of breakdown.currencies) {
+        const totalRow = element("div", "generative-row");
+        totalRow.append(
+          element("span", "", `Всего расходов (${group.currency})`),
+          element("strong", "generative-value emphasis", formatAmount(group.total_minor) + " " + group.currency),
         );
-        const track = element("div", "expense-track");
-        const fill = element("span", "");
-        fill.style.width = share + "%";
-        track.append(fill);
-        row.append(track, element("span", "expense-share", share + "%"));
-        card.append(row);
+        card.append(totalRow);
+        for (const category of group.categories) {
+          const share = Math.max(0, Math.min(100, Number(category.share_percent) || 0));
+          const row = element("div", "expense-row");
+          row.append(
+            element("div", "expense-label", category.name),
+            element("strong", "expense-value", formatAmount(category.amount_minor) + " " + group.currency),
+          );
+          const track = element("div", "expense-track");
+          const fill = element("span", "");
+          fill.style.width = share + "%";
+          track.append(fill);
+          row.append(track, element("span", "expense-share", category.share_label));
+          card.append(row);
+        }
       }
+      message.append(card);
+    } else if (result.expense_breakdown_error) {
+      const card = element("section", "generative-card");
+      card.append(
+        element("h3", "", "Расходы по категориям"),
+        element("p", "expense-breakdown-error", "Не удалось сверить суммы с выпиской: " + result.expense_breakdown_error),
+      );
+      message.append(card);
+    } else if (breakdown) {
+      const card = element("section", "generative-card");
+      card.append(
+        element("h3", "", "Расходы по категориям"),
+        element("p", "expense-breakdown-empty", "В выбранном периоде списаний нет."),
+      );
       message.append(card);
     }
   }

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Callable
 
+from assistant_data import format_percentage, statement_period
 from bank_mock import (
     EXPENSE_CATEGORIES, EXPENSE_RULES, counterparty_in_message, expense_kind, failure_mode,
     format_amount, get_bank_state,
@@ -176,8 +177,11 @@ SECTIONS = (
                 "id": "expenses",
                 "title": "Расходы по категориям",
                 "data": ("доставка", "печать", "аренда", "упаковка", "оплата по счетам"),
-                "examples": ("Сколько ушло на доставку?", "Сколько потратил на печать и упаковку?"),
-                "reaction": "Суммирует списания по назначению платежа и называет число операций.",
+                "examples": (
+                    "Сколько ушло на доставку?", "Сколько потратил на печать и упаковку?",
+                    "Сколько ушло на доставку за ноябрь?",
+                ),
+                "reaction": "Суммирует списания по назначению платежа за весь период или выбранные даты и называет число операций.",
             },
         ),
     },
@@ -741,24 +745,78 @@ def _answer_deposit(bank: dict, query: str) -> tuple[str, list[str]]:
 
 def _answer_expenses(bank: dict, query: str) -> tuple[str, list[str]]:
     categories = [name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)]
+    try:
+        period = statement_period(query)
+    except ValueError as error:
+        return str(error), []
+    operations = bank["operations"]
+    period_label = ""
+    if period:
+        first, last = period
+        operations = [
+            item for item in operations
+            if first.isoformat() <= item["date"] <= last.isoformat()
+        ]
+        period_label = f" за период с {first:%d.%m.%Y} по {last:%d.%m.%Y}"
     rows = []
     for name in categories or list(EXPENSE_CATEGORIES):
         items = [
-            item for item in bank["operations"]
+            item for item in operations
             if item["amount_minor"] < 0 and expense_kind(item["purpose"]) == name
         ]
         rows.append((name, sum(-item["amount_minor"] for item in items), len(items)))
+    total_expenses = -sum(item["amount_minor"] for item in operations if item["amount_minor"] < 0)
     lines = "\n".join(
-        f"• {name} — {format_amount(total)}, операций: {count}" if count
-        else f"• {name} — списаний в выписке нет"
+        f"• {name} — {format_amount(total)}, {format_percentage(total, total_expenses)}"
+        f" от расходов, операций: {count}" if count
+        else f"• {name} — списаний в выписке нет, 0,0% от расходов"
         for name, total, count in rows
     )
-    steps = ["Просмотрена выписка (GET /api/bank) и просуммированы списания по назначению платежа."]
+    uncategorized = [
+        item for item in operations
+        if item["amount_minor"] < 0 and expense_kind(item["purpose"]) is None
+    ]
+    if not categories and uncategorized:
+        other_total = -sum(item["amount_minor"] for item in uncategorized)
+        rows.append(("Прочие расходы", other_total, len(uncategorized)))
+        lines += (
+            f"\n• Прочие расходы — {format_amount(other_total)}, "
+            f"{format_percentage(other_total, total_expenses)} от расходов, "
+            f"операций: {len(uncategorized)}"
+        )
+    steps = [
+        "Просмотрена выписка (GET /api/bank) и просуммированы списания по назначению платежа"
+        + (f" с {period[0]} по {period[1]} включительно." if period else ".")
+    ]
     if len(rows) == 1 and rows[0][2]:
         name, total, count = rows[0]
-        return f"Расходы «{name}» по выписке — {format_amount(total)}, операций: {count}.", steps
-    total = sum(row[1] for row in rows)
-    return f"Расходы по выписке:\n{lines}\nВсего — {format_amount(total)}.", steps
+        return (
+            f"Расходы «{name}» по выписке{period_label} — {format_amount(total)}, "
+            f"{format_percentage(total, total_expenses)} от расходов, операций: {count}.",
+            steps,
+        )
+    total_percentage = "100,0%" if total_expenses else "0,0%"
+    return (
+        f"Расходы по выписке{period_label}:\n{lines}\n"
+        f"Всего расходов по выписке — {format_amount(total_expenses)} "
+        f"({total_percentage} всех списаний).",
+        steps,
+    )
+
+
+def answer_expenses(query: str) -> tuple[str, list[str]] | None:
+    text = query.casefold()
+    if counterparty_in_message(text) or not any(re.search(pattern, text) for pattern in (
+        r"\bсколько\s+(?:(?:я|мы)\s+)?(?:ушло|потрат\w*|заплатил\w*|заплатили|истратил)",
+        r"\bкакие\s+(?:у\s+меня\s+)?(?:расход\w*|затрат\w*|трат\w*)",
+        r"\b(?:расход\w*|затрат\w*|трат\w*)\s+по\s+категор",
+        r"\b(?:покажи|посчитай|подсчитай|подведи|собери|сделай|перечисли)\b.{0,20}"
+        r"\b(?:расход\w*|затрат\w*|трат\w*)",
+        r"\b(?:итог\w*|сводк\w*)\b.{0,30}\b(?:расход\w*|затрат\w*|трат\w*)",
+        r"\b(?:расход\w*|затрат\w*|трат\w*)\s+(?:за|в)\s+",
+    )):
+        return None
+    return _answer_expenses(get_bank_state(), text)
 
 
 def _answer_counterparty(bank: dict, query: str) -> tuple[str, list[str]]:

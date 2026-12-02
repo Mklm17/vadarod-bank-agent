@@ -5,7 +5,7 @@ from calendar import monthrange
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from bank_mock import (
     EXPENSE_RULES, analyze_cashflow_forecast, compare_transactions, counterparty_in_message, format_amount,
@@ -153,6 +153,18 @@ def _money(minor: int, currency: str) -> str:
     return sign + format_amount(minor).replace("BYN", currency)
 
 
+def percentage_value(part: int, total: int) -> Decimal:
+    if total <= 0:
+        return Decimal("0.0")
+    return (Decimal(part) * 100 / Decimal(total)).quantize(
+        Decimal("0.1"), rounding=ROUND_HALF_UP,
+    )
+
+
+def format_percentage(part: int, total: int) -> str:
+    return f"{percentage_value(part, total):.1f}".replace(".", ",") + "%"
+
+
 def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_dates: bool = False) -> tuple[str, list[str]]:
     try:
         period = statement_period(clarification) or statement_period(query)
@@ -212,6 +224,39 @@ def _period_totals(bank: dict, period: tuple[date, date], currency: str | None) 
         )
         for code, values in result["totals"].items()
     }
+
+
+def statement_expense_breakdown(query: str) -> dict:
+    period = statement_period(query)
+    period_filter = " ".join(day.isoformat() for day in period) if period else None
+    bank = get_bank_state()
+    currency = _currency(query)
+    result = get_transactions(
+        period=period_filter,
+        tx_type="outgoing",
+        currency=currency,
+        account_reference=bank["account"]["reference"] if not currency else None,
+        group_by="category",
+        limit=500,
+    )
+    currencies = []
+    for code, totals in sorted(result["totals"].items()):
+        total_expenses = totals["outgoing_minor"]
+        currencies.append({
+            "currency": code,
+            "total_minor": total_expenses,
+            "categories": [
+                {
+                    "name": item["name"],
+                    "amount_minor": item["amount_minor"],
+                    "count": item["count"],
+                    "share_percent": float(percentage_value(item["amount_minor"], total_expenses)),
+                    "share_label": format_percentage(item["amount_minor"], total_expenses),
+                }
+                for item in result["groups"].get(code, [])
+            ],
+        })
+    return {"period": result["period"], "currencies": currencies}
 
 
 def statement_summary(query: str) -> tuple[str, list[str]]:

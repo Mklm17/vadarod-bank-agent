@@ -24,7 +24,7 @@ from assistant_data import (
     AMOUNT_FOLLOWUP, AVAILABLE_MONTHS_QUERY, COMPARE_QUERY, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING,
     SUMMARY_QUERY, TOP_SPENDING_QUERY, ListedBankItem, OperationFilters, compare_statement_periods,
     analytics_year_prompt, analytics_year_result, available_operation_months, operation_followup,
-    query_amount, read_account_data, statement_period, statement_summary,
+    query_amount, read_account_data, statement_expense_breakdown, statement_period, statement_summary,
     supplier_payment_evidence, top_statement_expenses,
 )
 from bank_mock import (
@@ -68,7 +68,8 @@ from llm import (
     universal_agent_turn,
 )
 from knowledge_base import (
-    answer as knowledge_answer, answer_payroll_registry, section_of as knowledge_section, snapshot as knowledge_snapshot,
+    answer as knowledge_answer, answer_expenses, answer_payroll_registry,
+    section_of as knowledge_section, snapshot as knowledge_snapshot,
 )
 from openrouter_intent import MODEL_STATUS, begin_model_request
 from product_actions import ProductKind, ProductOrder
@@ -231,6 +232,8 @@ class ChatResponse(BaseModel):
     forecast: dict | None = None
     cancelled_action_id: str | None = None
     bank_state: dict
+    expense_breakdown: dict | None = None
+    expense_breakdown_error: str | None = None
     sources: list[str] = Field(default_factory=list)
     openrouter_status: str
 
@@ -577,7 +580,8 @@ def chat(request: ChatRequest) -> ChatResponse:
             direct_analytics_reply = prompt_result
             agent_result = (prompt_result[0], prompt_result[1], None)
         else:
-            agent_result = None
+            expense_reply = answer_expenses(message)
+            agent_result = (*expense_reply, None) if expense_reply else None
     resolved = message
     tool_call = None
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
@@ -1194,9 +1198,19 @@ def chat(request: ChatRequest) -> ChatResponse:
             "obligations_configured": bool(bank_state["monthly_obligations"]),
             "obligations": bank_state["monthly_obligations"],
         }
+    expense_breakdown = None
+    expense_breakdown_error = None
+    if re.search(r"расход|траты|потрат", message.casefold()):
+        try:
+            expense_breakdown = statement_expense_breakdown(message)
+        except ValueError as error:
+            expense_breakdown_error = str(error)
+        except PaymentError as error:
+            expense_breakdown_error = str(error)
     return ChatResponse(
         reply=reply, steps=steps, trace=trace, pending_payment=pending, pending_action=pending_action,
         forecast=forecast_info, cancelled_action_id=cancelled_action_id, bank_state=bank_state,
+        expense_breakdown=expense_breakdown, expense_breakdown_error=expense_breakdown_error,
         sources=sources, openrouter_status=MODEL_STATUS.get(),
     )
 
