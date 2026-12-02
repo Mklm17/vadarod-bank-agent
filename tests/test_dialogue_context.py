@@ -4,6 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from bank_mock import expense_kind, format_amount, get_bank_state
+from llm import _function_result
 from main import ChatRequest, chat
 from openrouter_intent import choose_bank_tool
 from voice import normalize_transcript
@@ -34,6 +35,70 @@ class DialogueContextTests(unittest.TestCase):
         self.assertNotIn("октябрь 2026", reply.reply)
         empty = chat(ChatRequest(message="В каких месяцах были платежи за 2025?"))
         self.assertIn("нет операций", empty.reply)
+
+    def test_expense_followup_keeps_intent_and_replaces_period(self):
+        conversation = uuid4()
+        chat(ChatRequest(message="Какие траты за декабрь 2026?", conversation_id=conversation))
+        reply = chat(ChatRequest(message="А теперь за ноябрь 2026", conversation_id=conversation))
+        expected = sum(
+            -row["amount_minor"] for row in reply.bank_state["operations"]
+            if row["date"].startswith("2026-11") and row["amount_minor"] < 0
+        )
+        self.assertIn("Списания: " + format_amount(expected), reply.reply)
+        self.assertIn("01.11.2026", reply.reply)
+
+    def test_local_statement_intent_overrides_model_clarification(self):
+        with patch("llm.choose_bank_tool", return_value="clarify"):
+            response = chat(ChatRequest(message="Какие траты за декабрь 2026?"))
+        self.assertIn("Сводка с 01.12.2026 по 31.12.2026", response.reply)
+        self.assertIn("операций", response.reply)
+        self.assertEqual(response.trace["recognized_intent"]["intent"], "statement")
+
+    def test_python_tool_call_returns_exact_bank_totals(self):
+        tool_call = {"tool_calls": [{"type": "function", "function": {
+            "name": "get_transactions",
+            "arguments": json.dumps({"view": "totals", "period": "ноябрь 2026", "tx_type": "outgoing"}),
+        }}]}
+        with patch("openrouter_intent._completion", return_value=tool_call) as completion:
+            response = chat(ChatRequest(message="Какие траты за ноябрь 2026?"))
+        self.assertEqual(completion.call_count, 1)
+        expected = sum(
+            -row["amount_minor"] for row in response.bank_state["operations"]
+            if row["date"].startswith("2026-11")
+            and row["amount_minor"] < 0
+        )
+        self.assertIn("Списания: " + format_amount(expected), response.reply)
+        self.assertNotIn(str(expected), response.reply)
+
+    def test_balance_tool_formats_minor_units_in_python(self):
+        with patch("openrouter_intent.compose_tool_response") as compose:
+            result = _function_result(
+                "Какой остаток на счёте?", "balance", {},
+                history=(), session_state={},
+            )
+        self.assertIn("12 480,60 BYN", result[0])
+        self.assertIn("3 000,00 RUB", result[0])
+        self.assertIn("2 000,00 EUR", result[0])
+        self.assertIn("300,00 BYN", result[0])
+        self.assertNotIn("1 278 060", result[0])
+        compose.assert_not_called()
+
+    def test_cashflow_scenario_uses_the_python_tool_and_returns_structured_facts(self):
+        question = "Могу ли я позволить себе закупку на 3000 BYN на следующей неделе?"
+        tool_call = {"tool_calls": [{"type": "function", "function": {
+            "name": "analyze_cashflow_forecast",
+            "arguments": json.dumps({"days": 14, "hypothetical_expenses": [{
+                "amount": 3000, "currency": "BYN", "description": "Закупка", "days_from_now": 7,
+            }]}),
+        }}]}
+        with patch("openrouter_intent._completion", return_value=tool_call) as completion:
+            response = chat(ChatRequest(message=question))
+        self.assertEqual(completion.call_count, 1)
+        self.assertIn("Вывод с цифрами:", response.reply)
+        self.assertIn("Факты из счетов и выписки:", response.reply)
+        self.assertIn("Допущения и каких данных не хватает:", response.reply)
+        self.assertIn("3 000,00 BYN", response.reply)
+        self.assertEqual(response.trace["recognized_intent"]["intent"], "scenario_forecast")
 
     def test_payroll_request_from_bad_or_corrected_transcript(self):
         for message in ("Вереведи зарплату Альоне, Василий.", "Переведи зарплату Алёне Васильевне."):

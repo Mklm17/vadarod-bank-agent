@@ -5,9 +5,11 @@ from calendar import monthrange
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 from bank_mock import (
-    EXPENSE_RULES, counterparty_in_message, expense_kind, format_amount, get_bank_state, get_monthly_forecast,
+    EXPENSE_RULES, analyze_cashflow_forecast, compare_transactions, counterparty_in_message, format_amount,
+    get_bank_state, get_monthly_forecast_data, get_payments, get_transactions,
 )
 
 
@@ -161,19 +163,20 @@ def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_da
     terms = [prefix for _, prefixes in EXPENSE_RULES for prefix in prefixes if prefix in query]
     scoped = _currency(query) not in (None, "BYN") or bool(re.search(r"кредит|ипотек", query))
     unsupported = "Точную сумму долга по данным демобанка определить нельзя: здесь нет реестра счетов поставщиков."
-
-    def matches(row: dict) -> bool:
-        return (
-            not scoped
-            and (not alias or alias in row["name"].casefold())
-            and (not terms or any(prefix in row["purpose"].casefold() for prefix in terms))
-            and (not period or period[0].isoformat() <= row["date"] <= period[1].isoformat())
-        )
-
-    awaiting = [row for row in bank["payments"] if row["status"] == "awaiting" and matches(row)]
-    debits = [row for row in bank["operations"] if row["amount_minor"] < 0 and matches(row)]
+    period_filter = " ".join(day.isoformat() for day in period) if period else None
+    awaiting_result = get_payments(
+        statuses={"awaiting"}, period=period_filter,
+        counterparty=alias, purpose_terms=terms,
+    ) if not scoped else {"payments": [], "count": 0, "amount_minor": 0}
+    debits_result = get_transactions(
+        period=period_filter, counterparty=alias, purpose_terms=terms,
+        tx_type="outgoing", currency="BYN",
+        account_reference=bank["account"]["reference"], limit=500,
+    ) if not scoped else {"transactions": [], "count": 0}
+    awaiting = awaiting_result["payments"]
+    debits = debits_result["transactions"]
     steps = ["Проверены поручения на подписи и проведённые списания по теме запроса."]
-    if not awaiting and not debits:
+    if not awaiting_result["count"] and not debits_result["count"]:
         return unsupported + " Подходящих записей по указанным условиям нет.", steps
 
     def line(row: dict) -> str:
@@ -182,44 +185,33 @@ def supplier_payment_evidence(query: str, clarification: str = "", *, suggest_da
     parts = [unsupported]
     if awaiting:
         parts.append(
-            "Поручения на подписи на " + format_amount(sum(row["amount_minor"] for row in awaiting)) + ":\n"
+            "Поручения на подписи на " + format_amount(awaiting_result["amount_minor"]) + ":\n"
             + "\n".join(line(row) for row in awaiting[:4])
         )
     if (suggest_dates or not awaiting) and debits:
-        latest_by_date = {}
-        for row in debits:
-            latest_by_date.setdefault(row["date"], row)
         parts.append("Даты проведённых списаний:\n" + "\n".join(
-            line(latest_by_date[day]) for day in sorted(latest_by_date, reverse=True)[:4]
+            line(row) for row in debits[:4]
         ))
     if not period or period[0] != period[1]:
         parts.append("Какую из этих дат проверить подробнее?")
     return "\n\n".join(parts), steps
 
 
-def _period_rows(bank: dict, period: tuple[date, date], currency: str | None):
-    start, end = (day.isoformat() for day in period)
-    for account in bank["accounts"]:
-        code = account["currency"]
-        if currency and code != currency:
-            continue
-        if not currency and account["reference"] != bank["account"]["reference"]:
-            continue
-        rows = (bank["operations"] if account["reference"] == bank["account"]["reference"]
-                else bank["other_operations"].get(account["reference"], ()))
-        for row in rows:
-            if start <= row["date"] <= end:
-                yield row, code
-
-
 def _period_totals(bank: dict, period: tuple[date, date], currency: str | None) -> dict[str, Counter]:
-    totals: dict[str, Counter] = {}
-    for row, code in _period_rows(bank, period, currency):
-        amount = row["amount_minor"]
-        total = totals.setdefault(code, Counter())
-        total["income" if amount > 0 else "expenses"] += abs(amount)
-        total["count"] += 1
-    return totals
+    start, end = (day.isoformat() for day in period)
+    result = get_transactions(
+        period=f"{start} {end}", currency=currency,
+        account_reference=bank["account"]["reference"] if not currency else None,
+        limit=500,
+    )
+    return {
+        code: Counter(
+            income=values["incoming_minor"],
+            expenses=values["outgoing_minor"],
+            count=values["count"],
+        )
+        for code, values in result["totals"].items()
+    }
 
 
 def statement_summary(query: str) -> tuple[str, list[str]]:
@@ -252,22 +244,18 @@ def available_operation_months(query: str) -> tuple[str, list[str]]:
     year = re.search(r"\b20\d{2}\b", query)
     incoming = bool(re.search(r"поступлен|зачислен|входящ", query))
     outgoing = bool(re.search(r"плат[её]ж|списан|расход|исходящ", query))
-    counts = Counter(
-        row["date"][:7]
-        for row, _ in _period_rows(get_bank_state(), (date.min, date.max), currency)
-        if (not year or row["date"][:4] == year.group())
-        and (not incoming or outgoing or row["amount_minor"] > 0)
-        and (not outgoing or incoming or row["amount_minor"] < 0)
-    )
+    period = f"{year.group()}-01-01 {year.group()}-12-31" if year else None
+    tx_type = "incoming" if incoming and not outgoing else "outgoing" if outgoing and not incoming else "both"
+    months = get_transactions(period=period, currency=currency, tx_type=tx_type, limit=500)["months"]
     steps = ["Доступные месяцы рассчитаны по датам проведённых операций в выписке."]
-    if not counts:
+    if not months:
         return "В выписке нет операций по этим условиям. Можно проверить другой год или валюту.", steps
     names = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август",
              "сентябрь", "октябрь", "ноябрь", "декабрь")
     title = ("Исходящие платежи были" if outgoing and not incoming
              else "Поступления были" if incoming and not outgoing else "Операции были")
-    months = ", ".join(f"{names[int(month[5:7]) - 1]} {month[:4]}" for month in sorted(counts, reverse=True))
-    return f"{title} в следующие месяцы: {months}. Хотите сводку за один из них?", steps
+    labels = ", ".join(f"{names[int(month[5:7]) - 1]} {month[:4]}" for month in months)
+    return f"{title} в следующие месяцы: {labels}. Хотите сводку за один из них?", steps
 
 
 def compare_statement_periods(query: str) -> tuple[str, list[str]]:
@@ -287,16 +275,23 @@ def compare_statement_periods(query: str) -> tuple[str, list[str]]:
         return str(error), []
     if not first or not second:
         return "Какие два периода сравнить? Например, ноябрь и октябрь 2026.", []
-    bank = get_bank_state()
-    before, after = (_period_totals(bank, period, _currency(query)) for period in (first, second))
+    comparison = compare_transactions(
+        " ".join(day.isoformat() for day in first),
+        " ".join(day.isoformat() for day in second),
+        currency=_currency(query),
+        account_reference=get_bank_state()["account"]["reference"] if not _currency(query) else None,
+    )
     lines = []
-    for code in sorted(before.keys() | after.keys()):
-        left, right = before.get(code, Counter()), after.get(code, Counter())
+    for code, difference in sorted(comparison["differences"].items()):
+        left = comparison["first_totals"].get(code, {})
+        right = comparison["second_totals"].get(code, {})
         lines.append(
-            f"• {code}: поступления {_money(left['income'], code)} и {_money(right['income'], code)} "
-            f"(разница между первым и вторым периодом {_money(left['income'] - right['income'], code)}). "
-            f"Списания {_money(left['expenses'], code)} и {_money(right['expenses'], code)} "
-            f"(разница {_money(left['expenses'] - right['expenses'], code)})."
+            f"• {code}: поступления {_money(left.get('incoming_minor', 0), code)} "
+            f"и {_money(right.get('incoming_minor', 0), code)} "
+            f"(разница между первым и вторым периодом {_money(difference['incoming_minor'], code)}). "
+            f"Списания {_money(left.get('outgoing_minor', 0), code)} и "
+            f"{_money(right.get('outgoing_minor', 0), code)} "
+            f"(разница {_money(difference['outgoing_minor'], code)})."
         )
     heading = f"Сравнение {first[0]:%d.%m.%Y}–{first[1]:%d.%m.%Y} и {second[0]:%d.%m.%Y}–{second[1]:%d.%m.%Y}."
     return (heading + "\n\n" + ("\n".join(lines) or "За эти периоды операций нет."),
@@ -311,14 +306,17 @@ def top_statement_expenses(query: str) -> tuple[str, list[str]]:
     if not period:
         return "За какой период посмотреть крупнейшие расходы? Например, за ноябрь 2026.", []
     by_recipient = bool(re.search(r"кому|контрагент|поставщик", query))
-    totals: dict[str, Counter] = {}
-    for row, code in _period_rows(get_bank_state(), period, _currency(query)):
-        if row["amount_minor"] < 0:
-            group = row["name"] if by_recipient else expense_kind(row["purpose"]) or "Прочие расходы"
-            totals.setdefault(code, Counter())[group] -= row["amount_minor"]
+    currency = _currency(query)
+    bank = get_bank_state()
+    grouped = get_transactions(
+        period=" ".join(day.isoformat() for day in period),
+        tx_type="outgoing", currency=currency,
+        account_reference=bank["account"]["reference"] if not currency else None,
+        group_by="counterparty" if by_recipient else "category", limit=500,
+    )["groups"]
     lines = [
-        f"• {group} — {_money(amount, code)}"
-        for code, values in totals.items() for group, amount in values.most_common(3)
+        f"• {item['name']} — {_money(item['amount_minor'], code)}"
+        for code, values in grouped.items() for item in values[:3]
     ]
     heading = f"Крупнейшие расходы с {period[0]:%d.%m.%Y} по {period[1]:%d.%m.%Y}."
     return (heading + "\n\n" + ("\n".join(lines) or "Списаний за этот период нет."),
@@ -333,7 +331,9 @@ def _accounts(accounts: list[dict]) -> str:
 
 
 def forecast_reply() -> tuple[str, list[str]]:
-    account, debts, end = get_monthly_forecast()
+    forecast = get_monthly_forecast_data()
+    account = forecast["account"]
+    debts, end = forecast["scheduled"], forecast["to"]
     balance = account["balance_minor"]
     reserve = account.get("minimum_balance_minor", 0)
     steps = ["Взяли текущий остаток основного счёта в BYN.", "Проверили календарь известных списаний до конца месяца."]
@@ -344,8 +344,8 @@ def forecast_reply() -> tuple[str, list[str]]:
             "поэтому проверить, хватит ли денег на все расходы, по этим данным нельзя." + reserve_text,
             steps,
         )
-    total = sum(item["amount_minor"] for item in debts)
-    remaining = balance - total
+    total = forecast["scheduled_total_minor"]
+    remaining = forecast["projected_balance_minor"]
     items = "\n".join(f"• {item['date']} — {item['name']}, {format_amount(item['amount_minor'])}." for item in debts)
     conclusion = (
         f"На известные списания средств хватит. Ожидаемый остаток — {format_amount(remaining)}."
@@ -362,6 +362,149 @@ def forecast_reply() -> tuple[str, list[str]]:
         "Допущение: других поступлений и списаний до конца месяца не будет. Черновики в расчёт не вошли.",
         steps,
     )
+
+
+def forecast_scenario_arguments(query: str) -> dict:
+    normalized = query.casefold().replace("ё", "е")
+    today = date.today()
+    if "до конца месяца" in normalized:
+        days = monthrange(today.year, today.month)[1] - today.day + 1
+    elif re.search(r"следующ\w*\s+недел", normalized):
+        days = 14
+    else:
+        day_match = re.search(r"через\s+(\d{1,3})\s+дн", normalized)
+        days = min(366, int(day_match[1]) + 1) if day_match else 30
+
+    amount_pattern = re.compile(
+        rf"(?P<amount>{AMOUNT_NUMBER})(?:\s*(?P<currency>byn|rub|eur|usd|руб\w*|евро|доллар\w*))?",
+        re.IGNORECASE,
+    )
+    matches = list(amount_pattern.finditer(normalized))
+    currency_prefixes = (
+        ("byn", "BYN"), ("rub", "RUB"), ("руб", "RUB"),
+        ("eur", "EUR"), ("евро", "EUR"), ("usd", "USD"), ("доллар", "USD"),
+    )
+    default_currency = next(
+        (code for match in matches if match["currency"]
+         for prefix, code in currency_prefixes if match["currency"].casefold().startswith(prefix)),
+        "BYN",
+    )
+    expenses = []
+    for match in matches:
+        raw_amount = match["amount"].replace(" ", "").replace("\u00a0", "").replace("\u202f", "").replace(",", ".")
+        amount = Decimal(raw_amount)
+        if amount == amount.to_integral_value() and 1900 <= amount <= 2099:
+            continue
+        prefix = normalized[max(0, match.start() - 48):match.start()]
+        suffix = normalized[match.end():match.end() + 48]
+        context = prefix + " " + suffix
+        if re.search(r"\b20\d{2}[-/.]\d{1,2}", context) or re.search(r"\b\d{1,3}\s+дн", context):
+            continue
+        explicit_currency = match["currency"]
+        if not explicit_currency and not re.search(
+            r"на\s*$|(?:сч[её]т|закупк|аренд|покупк|оплат|плат[её]ж|расход|потрат|ещ[её]|и)\w*\s*$",
+            prefix,
+        ):
+            continue
+        currency = default_currency
+        if explicit_currency:
+            unit = explicit_currency.casefold()
+            currency = ("BYN" if unit.startswith("byn") else "RUB" if unit.startswith(("rub", "руб"))
+                        else "EUR" if unit.startswith(("eur", "евро")) else "USD")
+
+        description_match = re.match(r"\s+(?:за|для)\s+([^,.!?]+)", suffix)
+        if description_match:
+            description = description_match[1].strip()
+        else:
+            label = re.search(r"(сч[её]т|закупк\w*|аренд\w*|покупк\w*|плат[её]ж\w*|поставк\w*)\s*(?:на\s*)?$", prefix)
+            description = label[1].strip() if label else "Гипотетический расход"
+
+        timing = re.search(r"через\s+(\d{1,3})\s+дн", context)
+        offset = min(366, int(timing[1])) if timing else (
+            7 if re.search(r"следующ\w*\s+недел", context) else
+            1 if "завтра" in context else 0
+        )
+        expenses.append({
+            "amount": int(amount) if amount == amount.to_integral_value() else float(amount),
+            "currency": currency,
+            "description": description[:100],
+            "days_from_now": offset,
+        })
+    if expenses:
+        days = min(366, max(days, max(item["days_from_now"] for item in expenses) + 1))
+    return {"days": days, "hypothetical_expenses": expenses}
+
+
+def format_cashflow_scenario(result: dict) -> tuple[str, list[str]]:
+    projected = result["projected_balance_minor"]
+    signed_projected = ("−" if projected < 0 else "") + format_amount(abs(projected))
+    if projected < 0:
+        conclusion = f"Вывод с цифрами: средств не хватит; расчётный кассовый разрыв — {format_amount(-projected)}."
+    elif result["warnings"]:
+        conclusion = f"Вывод с цифрами: формально средств хватит, но остаток будет {signed_projected}."
+    else:
+        conclusion = f"Вывод с цифрами: средств хватит; расчётный остаток — {signed_projected}."
+
+    facts = [
+        f"Период: {result['from']} — {result['to']} ({result['days']} дн.).",
+        f"Текущая ликвидность счетов: {format_amount(result['total_liquid_minor'])} в эквиваленте BYN.",
+    ]
+    for account in result["accounts"]:
+        original = format_amount(account["balance_minor"]).replace("BYN", account["currency"])
+        facts.append(
+            f"{account['reference']}: {original}; эквивалент {format_amount(account['byn_equivalent_minor'])}."
+        )
+    facts.append(
+        f"Известные обязательные списания: {format_amount(result['scheduled_total_minor'])}."
+    )
+    if result["scheduled"]:
+        facts.extend(
+            f"{item['date']} — {item['name']}: {format_amount(item['amount_minor'])}."
+            for item in result["scheduled"]
+        )
+    else:
+        facts.append("В календаре на этот период обязательных списаний нет.")
+    if result["hypothetical_expenses"]:
+        facts.append(
+            f"Гипотетические расходы: {format_amount(result['hypothetical_total_minor'])} в эквиваленте BYN."
+        )
+        facts.extend(
+            f"{item['description']}: {format_amount(item['amount_minor']).replace('BYN', item['currency'])}"
+            + (f" (эквивалент {format_amount(item['byn_equivalent_minor'])})" if item["currency"] != "BYN" else "")
+            + f", через {item['days_from_now']} дн."
+            for item in result["hypothetical_expenses"]
+        )
+    if result["excluded_expenses"]:
+        facts.append("За пределами горизонта не учтены:")
+        facts.extend(
+            f"{item['description']}: {format_amount(item['amount_minor']).replace('BYN', item['currency'])}, "
+            f"через {item['days_from_now']} дн."
+            for item in result["excluded_expenses"]
+        )
+    if result["warnings"]:
+        facts.extend("Предупреждение: " + warning for warning in result["warnings"])
+    facts.append(f"Расчётный остаток: {signed_projected}.")
+    assumptions = result["assumptions"]
+    reply = (
+        conclusion + "\n\nФакты из счетов и выписки:\n"
+        + "\n".join("• " + item for item in facts)
+        + "\n\nДопущения и каких данных не хватает:\n"
+        + "\n".join("• " + item for item in assumptions)
+    )
+    steps = [
+        "Сверены остатки всех счетов и приведены к BYN по демонстрационным условиям обмена.",
+        "Вычтены обязательные списания из календаря демобанка.",
+        f"Учтены гипотетические расходы: {len(result['hypothetical_expenses'])}.",
+        "Сравнен расчётный остаток с нулём и безопасным порогом.",
+    ]
+    steps.extend("Предупреждение: " + warning for warning in result["warnings"])
+    steps.extend("Допущение: " + assumption for assumption in assumptions)
+    return reply, steps
+
+
+def forecast_scenario_reply(query: str) -> tuple[str, list[str]]:
+    result = analyze_cashflow_forecast(**forecast_scenario_arguments(query))
+    return format_cashflow_scenario(result)
 
 
 def read_account_data(
@@ -452,15 +595,19 @@ def read_account_data(
         }
         selected = {status for status, pattern in statuses.items() if re.search(pattern, query)}
         number = re.search(r"(?:№|номер)\s*([0-9]{1,9})", query)
-        payments = [
-            item for item in bank["payments"]
-            if (not selected or item["status"] in selected)
-            and (not number or int(item["id"]) == int(number[1]))
-            and (amount is None or item["amount_minor"] == amount)
-        ]
+        payment_result = get_payments(
+            statuses=selected,
+            number=int(number[1]) if number else None,
+            amount_minor=amount,
+            limit=500,
+        )
+        payments = payment_result["payments"]
         if overview:
-            summary = Counter(item["status"] for item in payments)
-            facts.append("Поручения — " + (", ".join(f"{count} ({STATUS_NAMES[key]})" for key, count in summary.items()) or "список пуст") + ".")
+            summary = payment_result["by_status"]
+            facts.append("Поручения — " + (
+                ", ".join(f"{values['count']} ({STATUS_NAMES[key]})" for key, values in summary.items())
+                or "список пуст"
+            ) + ".")
         else:
             payment_lines = []
             for item in payments[:8]:
@@ -472,8 +619,10 @@ def read_account_data(
                     f"{prefix} № {item['id']} · {item['name']} · {_money(item['amount_minor'], 'BYN')} · {STATUS_NAMES[item['status']]}"
                 )
             facts.append("\n".join(payment_lines) or "Поручений с такими параметрами нет.")
-        if len(payments) > 8 and not overview:
-            facts.append(f"Показано 8 из {len(payments)} поручений. Полный список в разделе «Расчёты».")
+        if payment_result["count"] > 8 and not overview:
+            facts.append(
+                f"Показано 8 из {payment_result['count']} поручений. Полный список в разделе «Расчёты»."
+            )
         steps.append("Проверены статусы платёжных поручений.")
     if asks_operations:
         if PERIOD_MISSING.search(query):
@@ -486,7 +635,6 @@ def read_account_data(
             return "Не удалось определить нужного контрагента. Уточните название или УНП.", [
                 "Для поиска по контрагенту нужно однозначное совпадение в справочнике."
             ]
-        matching = next((item["name"] for item in bank["counterparties"] if alias and alias in item["name"].casefold()), None)
         categories = {
             name for name, prefixes in EXPENSE_RULES if any(prefix in query for prefix in prefixes)
         }
@@ -498,28 +646,28 @@ def read_account_data(
             incoming, outgoing = filters.direction == "incoming", filters.direction == "outgoing"
             exact_lookup = amount is not None
             alias = filters.counterparty
-            matching = next((item["name"] for item in bank["counterparties"]
-                             if alias and alias in item["name"].casefold()), None)
         else:
             direction = "incoming" if incoming and not outgoing else "outgoing" if outgoing and not incoming else "both"
             filters = OperationFilters(period, alias, frozenset(categories), direction, currency, amount,
                                        reference_value, aggregate, limit)
         if operation_state is not None:
             operation_state.append(filters)
-        rows = []
-        for account in accounts:
-            operations = (bank["operations"] if account["reference"] == bank["account"]["reference"]
-                          else bank["other_operations"].get(account["reference"], ()))
-            rows.extend(
-                (item, account["currency"], account["reference"]) for item in operations
-                if (not matching or item["name"] == matching)
-                and (amount is None or abs(item["amount_minor"]) == amount)
-                and (not period or period[0].isoformat() <= item["date"] <= period[1].isoformat())
-                and (not categories or expense_kind(item["purpose"]) in categories)
-                and (not outgoing or incoming or item["amount_minor"] < 0)
-                and (not incoming or outgoing or item["amount_minor"] > 0)
-            )
-        rows.sort(key=lambda pair: pair[0]["date"], reverse=True)
+        transaction_result = get_transactions(
+            period=" ".join(day.isoformat() for day in period) if period else None,
+            counterparty=alias,
+            category=next(iter(categories)) if len(categories) == 1 else None,
+            categories=categories,
+            tx_type="incoming" if incoming and not outgoing else
+                    "outgoing" if outgoing and not incoming else "both",
+            currency=currency,
+            limit=500,
+            account_reference=reference_value,
+            amount_minor=amount,
+        )
+        rows = [
+            (item, item["currency"], item["account_reference"])
+            for item in transaction_result["transactions"]
+        ]
         if suggest_dates:
             dates = {}
             for item, code, _ in rows:
@@ -533,16 +681,23 @@ def read_account_data(
             return reply, ["Проверены даты подходящих операций в выписке."]
         if period:
             steps.append(f"Взяты записи за период с {period[0]} по {period[1]} включительно.")
-        if matching:
+        if alias:
             steps.append("Операции отфильтрованы по контрагенту из справочника.")
         if amount is not None:
             steps.append("Проверено точное совпадение суммы операции.")
         if aggregate and rows:
-            totals = Counter()
-            for item, code, _ in rows:
-                direction = "Списания" if item["amount_minor"] < 0 else "Поступления"
-                totals[direction, code] += abs(item["amount_minor"])
-            facts.append("\n".join(f"{direction}: {_money(total, code)}." for (direction, code), total in totals.items()))
+            totals = transaction_result["totals"]
+            facts.append("\n".join(
+                line
+                for code, values in totals.items()
+                for line in (
+                    f"Поступления: {_money(values['incoming_minor'], code)}."
+                    if values["incoming_minor"] else "",
+                    f"Списания: {_money(values['outgoing_minor'], code)}."
+                    if values["outgoing_minor"] else "",
+                )
+                if line
+            ))
             steps.append("Суммы рассчитаны отдельно по валютам и направлениям.")
         no_rows = "В выписке нет операций по этим условиям. Изменить период или проверить другого контрагента?"
         if exact_lookup:

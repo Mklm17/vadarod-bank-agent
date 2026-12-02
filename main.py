@@ -3,7 +3,7 @@ import re
 import secrets
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from threading import Lock
@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from audit import REQUEST, SESSION, record
+from audit import REQUEST, SESSION, recent_events, record
 from bank_actions import cancel_action, confirm_action, prepare_payroll, prepare_product_action, send_action_code
 from assistant_data import (
     AMOUNT_FOLLOWUP, AVAILABLE_MONTHS_QUERY, COMPARE_QUERY, DATE_HELP, DEBT_QUERY, MONTHS, OPERATION_QUESTION, PERIOD_MISSING,
@@ -55,8 +55,8 @@ from bank_mock import (
     verify_payment,
 )
 from llm import (
-    GENERIC_RECIPIENT, HISTORY_PATTERN, PaymentInput, banking_turn, listed_payment_turn, payment_control_turn,
-    payment_conversation,
+    GENERIC_RECIPIENT, HISTORY_PATTERN, PaymentInput, banking_turn, clear_tool_call, last_tool_call,
+    listed_payment_turn, payment_control_turn, payment_conversation,
 )
 from knowledge_base import (
     answer as knowledge_answer, answer_payroll_registry, section_of as knowledge_section, snapshot as knowledge_snapshot,
@@ -87,6 +87,9 @@ class ChatContext:
     payroll_period_needed: bool = False
     product_question: str | None = None
     bank_action_id: str | None = None
+    history: tuple[tuple[str, str], ...] = ()
+    session_state: tuple[tuple[str, str | None], ...] = ()
+    trace: dict = field(default_factory=dict)
 
 
 load_dotenv(Path(__file__).with_name(".env"), override=False)
@@ -172,6 +175,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     steps: list[str]
+    trace: dict = Field(default_factory=dict)
     pending_payment: dict | None = None
     pending_action: dict | None = None
     cancelled_action_id: str | None = None
@@ -189,7 +193,7 @@ class ManualRecipient(BaseModel):
 
 class PaymentRequest(BaseModel):
     recipient: str | ManualRecipient
-    amount_minor: Annotated[int, Field(gt=0, le=99999999999)]
+    amount_minor: Annotated[int, Field(ge=-99999999999, le=99999999999)]
     purpose: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=140)]
     awaiting: bool = False
     minimum_remaining: Annotated[int, Field(strict=True, ge=0, le=99999999999)] = 0
@@ -231,6 +235,11 @@ def bank() -> dict:
 @app.get("/api/knowledge")
 def knowledge() -> dict:
     return knowledge_snapshot()
+
+
+@app.get("/api/audit")
+def audit_log(limit: Annotated[int, Field(ge=1, le=100)] = 30) -> dict:
+    return {"entries": recent_events(limit)}
 
 
 @app.get("/api/demo/failure")
@@ -393,10 +402,17 @@ def action_cancel(action_id: str) -> dict:
 @app.post("/api/chat")
 def chat(request: ChatRequest) -> ChatResponse:
     begin_model_request()
+    clear_tool_call()
     message = request.message
     conversation = (SESSION.get(), request.conversation_id) if request.conversation_id else None
     with CHAT_LOCK:
         context = CHAT_CONTEXT.get(conversation, ChatContext())
+    recent_messages = [
+        {"role": role, "content": content} for role, content in context.history
+    ]
+    session_params = dict(context.session_state)
+    resolved = message
+    tool_call = None
     explanation = bool(re.match(r"^(?:а\s+)?(?:почему\b|откуда\b|как (?:ты|это|получ)|объясни)", message.casefold()))
     history = None
     reconciliation = False
@@ -409,6 +425,12 @@ def chat(request: ChatRequest) -> ChatResponse:
             "В этом чате пока нет ответа с расчётом. Задайте вопрос о счёте, выписке или платеже."
         )
         pending = None
+        if conversation:
+            with CHAT_LOCK:
+                CHAT_CONTEXT[conversation] = replace(
+                    context,
+                    history=(*context.history, ("user", message), ("assistant", reply))[-12:],
+                )
     else:
         resolved = message
         history = HISTORY_PATTERN.fullmatch(message)
@@ -483,9 +505,17 @@ def chat(request: ChatRequest) -> ChatResponse:
             or MONTH_WORD.fullmatch(message.casefold().rstrip(".?!"))
         ):
             reconciliation_query, clarification = context.reconciliation, "" if date_help else message
-        summary = SUMMARY_QUERY.search(message.casefold()) or (
+        broad_expense_question = bool(re.search(
+            r"\b(?:расход\w*|трат\w*|потрат\w*|списан\w*|ушл\w*)", query
+        ))
+        summary = (
+            SUMMARY_QUERY.search(message.casefold())
+            and not counterparty_in_message(message)
+            and not broad_expense_question
+        ) or (
             context.statement in ("сводка", "уточнение расходов")
             and date_followup
+            and session_params.get("last_intent") != "transactions"
         )
         list_turn = listed_payment_turn(message, context.listed_items)
         controlled_payment = payment_control_turn(message, context.payment_input) if not (payroll or product) else None
@@ -671,7 +701,9 @@ def chat(request: ChatRequest) -> ChatResponse:
                 )
                 reply, steps, pending, new_payment_input = banking_turn(
                     resolved, context_tool, listed_items, operation_state=operation_state,
+                    history=recent_messages, session_state=session_params,
                 )
+                tool_call = last_tool_call()
                 payment_input = new_payment_input or context.payment_input
         elif payment_turn is None:
             payment_input = context.payment_input
@@ -679,7 +711,9 @@ def chat(request: ChatRequest) -> ChatResponse:
             statement = PERIOD_MISSING.sub("", resolved.casefold()).strip()
         elif context.statement and resolved.startswith(context.statement) and not steps:
             statement = context.statement
-        if reply.startswith(("За какой период собрать сводку?", "Сводка с ")):
+        if reply.startswith(("За какой период собрать сводку?", "Сводка с ")) and (
+            session_params.get("last_intent") != "transactions"
+        ):
             statement = "сводка"
         elif reply.startswith("Какие два периода сравнить?"):
             statement = "сравнение"
@@ -698,6 +732,41 @@ def chat(request: ChatRequest) -> ChatResponse:
         if pending_action:
             bank_action_id = pending_action["id"]
         if conversation:
+            next_state = session_params.copy()
+            normalized_query = query.replace("ё", "е")
+            transaction_question = bool(
+                re.search(r"выписк|операци|транзакц|расход|трат|списан|поступлен|оборот|движен", normalized_query)
+                or context.operation_filters
+            )
+            if transaction_question:
+                next_state["last_intent"] = "transactions"
+                try:
+                    selected_period = statement_period(message)
+                except ValueError:
+                    selected_period = None
+                if selected_period:
+                    next_state["last_period"] = " ".join(day.isoformat() for day in selected_period)
+                elif operation_state and operation_state[-1].period:
+                    next_state["last_period"] = " ".join(
+                        day.isoformat() for day in operation_state[-1].period
+                    )
+                if operation_state:
+                    active_filters = operation_state[-1]
+                    if active_filters.categories:
+                        next_state["last_category"] = next(iter(active_filters.categories))
+                    if active_filters.counterparty:
+                        next_state["last_counterparty"] = active_filters.counterparty
+                    if active_filters.direction in ("incoming", "outgoing"):
+                        next_state["last_tx_type"] = active_filters.direction
+                if pending and pending.get("id"):
+                    next_state["last_draft_id"] = pending["id"]
+            elif payroll:
+                next_state["last_intent"] = "payroll"
+            elif any(word in normalized_query for word in ("баланс", "остаток", "денег на")):
+                next_state["last_intent"] = "balance"
+            if approval_id:
+                next_state["last_draft_id"] = approval_id
+            new_history = (*context.history, ("user", message), ("assistant", reply))[-12:]
             with CHAT_LOCK:
                 CHAT_CONTEXT[conversation] = ChatContext(
                     steps=tuple(steps), lookup=lookup, statement=statement,
@@ -707,6 +776,7 @@ def chat(request: ChatRequest) -> ChatResponse:
                     operation_filters=operation_state[-1] if operation_state else None, payroll=payroll,
                     payroll_period_needed=payroll_period_needed,
                     product_question=product_question, bank_action_id=bank_action_id,
+                    history=new_history, session_state=tuple(next_state.items()),
                 )
                 CHAT_CONTEXT.move_to_end(conversation)
                 if len(CHAT_CONTEXT) > 256:
@@ -723,7 +793,10 @@ def chat(request: ChatRequest) -> ChatResponse:
     elif history and steps:
         sources.append("operations")
     else:
-        evidence = " ".join(steps).casefold()
+        evidence = " ".join(
+            step for step in steps
+            if not re.match(r"^\s*(?:допущение|предположение)\s*:", step, re.IGNORECASE)
+        ).casefold()
         for route, keywords in (
             ("overview", ("остатк", "доступные счета")),
             ("operations", ("выписк", "операци", "списани")),
@@ -736,8 +809,88 @@ def chat(request: ChatRequest) -> ChatResponse:
         ):
             if any(keyword in evidence for keyword in keywords):
                 sources.append(route)
+    if explanation:
+        trace = context.trace or {
+            "recognized_intent": {"intent": "explain_previous_answer", "parameters": {}, "context_used": True},
+            "steps": [],
+            "checks": [],
+            "assumptions": [],
+        }
+    else:
+        parameters = dict(tool_call.get("arguments", {})) if tool_call else {}
+        for state_key, parameter_key in (
+            ("last_period", "period"),
+            ("last_counterparty", "counterparty"),
+            ("last_category", "category"),
+            ("last_tx_type", "tx_type"),
+            ("last_draft_id", "draft_id"),
+        ):
+            if session_params.get(state_key):
+                parameters.setdefault(parameter_key, session_params[state_key])
+        intent = (
+            tool_call["name"] if tool_call else
+            "payment_draft" if pending else
+            "bank_action" if pending_action else
+            action_source or (sources[0] if sources else session_params.get("last_intent", "banking_question"))
+        )
+        clarification = not tool_call and not action_source and not sources and reply.startswith(
+            ("Не понял запрос", "Уточните", "Что показать", "Кому заплатить")
+        )
+        if clarification:
+            intent = "clarify"
+            parameters.setdefault("focus", "task")
+        data_source = (
+            tool_call.get("source") if tool_call else
+            action_source or (sources[0] if sources else "демобанк, данные текущей сессии")
+        )
+        trace_steps = []
+        if tool_call:
+            trace_steps.append({
+                "tool": tool_call["name"],
+                "arguments": tool_call["arguments"],
+                "source": tool_call["source"],
+                "status": tool_call["status"],
+            })
+        trace_steps.extend(
+            {"action": step, "source": data_source, "status": "completed"} for step in steps
+        )
+        if clarification and not trace_steps:
+            trace_steps.append({
+                "action": "Запрос передан в режим уточнения; банковские данные не запрашивались.",
+                "source": "локальный маршрутизатор",
+                "status": "clarification",
+            })
+        checks = [
+            step for step in steps
+            if re.search(r"провер|свер|совпад|достаточ|резерв|предупрежд|безопасн", step, re.IGNORECASE)
+        ]
+        if pending:
+            checks.extend(f"Финансовый щит: {warning}" for warning in pending.get("risk_warnings", []))
+        if pending or pending_action:
+            checks.append("Деньги не списаны: операция ожидает отдельного подтверждения.")
+        assumptions = [
+            step for step in steps
+            if re.search(r"допущ|предполож|не учт|не указ|не задан", step, re.IGNORECASE)
+        ]
+        trace = {
+            "recognized_intent": {
+                "intent": intent,
+                "parameters": parameters,
+                "context_used": bool(resolved != message or tool_call and session_params),
+            },
+            "steps": trace_steps,
+            "checks": checks,
+            "assumptions": assumptions,
+        }
+    record("agent.response", status="completed",
+           recognized_intent=trace.get("recognized_intent", {}), trace=trace)
+    if conversation:
+        with CHAT_LOCK:
+            stored_context = CHAT_CONTEXT.get(conversation)
+            if stored_context:
+                CHAT_CONTEXT[conversation] = replace(stored_context, trace=trace)
     return ChatResponse(
-        reply=reply, steps=steps, pending_payment=pending, pending_action=pending_action,
+        reply=reply, steps=steps, trace=trace, pending_payment=pending, pending_action=pending_action,
         cancelled_action_id=cancelled_action_id, bank_state=get_bank_state(),
         sources=sources, openrouter_status=MODEL_STATUS.get(),
     )

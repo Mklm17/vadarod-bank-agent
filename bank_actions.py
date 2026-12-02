@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from audit import record
 from bank_mock import (
-    LOCK, PAYROLL, PaymentError, _bank_date, _guard, _session_bank,
+    LOCK, PaymentError, _bank_date, _guard, _session_bank,
     format_amount, scheduled_debits,
 )
 from product_actions import ProductOrder, ProductPlan, apply_product_plan, build_product_plan
@@ -106,9 +106,14 @@ def prepare_payroll(period: str, reserve_for_obligations: bool = True) -> dict:
         bank = _session_bank()
         if period in bank.payroll_history:
             raise PaymentError(409, f"Реестр за {period} уже выплачен. Проверьте историю в разделе «Зарплата».")
-        lines = tuple(PayrollLine(row["name"], row["payout_account"], row["amount_minor"]) for row in PAYROLL["employees"])
+        lines = tuple(
+            PayrollLine(row["name"], row["payout_account"], row["amount_minor"])
+            for row in bank.payroll["employees"] if row.get("included", True)
+        )
         if (not lines or len({row.payout_account for row in lines}) != len(lines)
-                or any(row.amount_minor <= 0 or not re.fullmatch(r"•• \d{4}", row.payout_account) for row in lines)):
+                or any(row.amount_minor <= 0
+                       or not re.fullmatch(r"(?:•• \d{4}|DEMO-BYN-\d{4})", row.payout_account)
+                       for row in lines)):
             raise PaymentError(422, "Проверьте суммы и демореквизиты всех сотрудников в реестре.")
         now = datetime.now(timezone.utc)
         balance = bank.account["balance_minor"]
@@ -116,7 +121,7 @@ def prepare_payroll(period: str, reserve_for_obligations: bool = True) -> dict:
         reserve = _reserve(reserve_for_obligations)
         _validate_funds(balance, total, reserve)
         action = PayrollPreview(
-            id=uuid4().hex, period=period, registry=PAYROLL["registry"], account=bank.account["reference"],
+            id=uuid4().hex, period=period, registry=bank.payroll["registry"], account=bank.account["reference"],
             currency=bank.account["currency"], lines=lines, amount_minor=total, balance_before_minor=balance,
             balance_after_minor=balance - total, reserve_minor=reserve,
             reserve_for_obligations=reserve_for_obligations, expires_at=now + PREVIEW_TTL,
