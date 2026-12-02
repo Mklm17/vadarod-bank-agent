@@ -360,39 +360,67 @@
         </section>
 
         <section id="assistant" class="view" aria-labelledby="chat-heading" hidden>
-          <header class="page-heading">
-            <h1 id="chat-heading" tabindex="-1">Помощник</h1>
-            <p>Ответы по счёту и операциям кабинета</p>
+          <header class="assistant-header">
+            <div>
+              <h1 id="chat-heading" tabindex="-1">ИИ-помощник</h1>
+              <p>Рабочее место для операций и анализа</p>
+            </div>
+            <div class="assistant-header-actions">
+              <details class="chat-history">
+                <summary>История</summary>
+                <div id="chat-history-list" class="chat-history-list"></div>
+              </details>
+              <button type="button" class="button secondary" id="new-chat">Новый чат</button>
+            </div>
           </header>
-          <div class="assistant-grid">
-            <div class="panel chat">
-              <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite">
-                <li class="message">
-                  <strong>Помощник</strong>
-                  <p>Здравствуйте! Спросите про остаток, выписку или платёж — отвечу по данным кабинета.</p>
-                </li>
-              </ol>
+          <div class="assistant-workspace">
+            <div class="chat">
+              <div class="workspace-start" id="workspace-start">
+                <div class="workspace-agent-mark" aria-hidden="true">
+                  <svg class="icon"><use href="#icon-spark"/></svg>
+                </div>
+                <h2>Чем могу помочь?</h2>
+                <p>Проверьте финансы, подготовьте оплату или разберите выписку.</p>
+                <div class="starter-grid">
+                  <button type="button" class="starter-card" data-prompt="Подготовь платёж получателю">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-wallet"/></svg>
+                    <strong>Платежи</strong>
+                    <span>Подготовить поручение</span>
+                  </button>
+                  <button type="button" class="starter-card" data-prompt="Проанализируй мои расходы за последний месяц">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-operations"/></svg>
+                    <strong>Финансы</strong>
+                    <span>Разобрать расходы</span>
+                  </button>
+                  <button type="button" class="starter-card" data-prompt="Проверь зарплатный реестр">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-calendar"/></svg>
+                    <strong>Зарплата</strong>
+                    <span>Подготовить выплаты</span>
+                  </button>
+                  <button type="button" class="starter-card" data-prompt="Покажи доступные кредиты и депозиты">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-case"/></svg>
+                    <strong>Банковские продукты</strong>
+                    <span>Проверить кредиты и вклады</span>
+                  </button>
+                </div>
+              </div>
+              <ol class="messages" id="messages" role="log" aria-label="Сообщения чата" aria-live="polite"></ol>
               <form class="composer" id="chat-form">
-                <section class="quick-scenarios" aria-label="Готовые сценарии помощника">
-                  <strong>Сценарии помощника</strong>
-                  <div class="quick-scenario-buttons">
-                    <button class="prompt quick-demo" type="button" data-demo="analytics-context">Аналитика + контекст</button>
-                    <button class="prompt quick-demo" type="button" data-demo="payment-shield">Повтор платежа + Щит</button>
-                    <button class="prompt quick-demo" type="button" data-demo="cashflow">Прогноз: Что если?</button>
-                    <button class="prompt quick-demo" type="button" data-demo="api-failure">Стресс-тест: API 500</button>
-                  </div>
-                </section>
-                <label for="message">Сообщение</label>
+                <label class="sr-only" for="message">Сообщение для ИИ-помощника</label>
                 <div class="composer-row">
                   <textarea id="message" name="message" rows="2" maxlength="1000" required
                     placeholder="Например, сравни поступления за ноябрь и октябрь 2026"></textarea>
-                  <button type="button" class="button secondary" id="chat-microphone" aria-pressed="false" hidden>Записать голос</button>
-                  <button type="submit" class="button primary">Отправить</button>
+                  <button type="button" class="composer-icon" id="chat-document" title="Прикрепить фото документа" aria-label="Прикрепить фото документа" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>
+                  </button>
+                  <button type="button" class="composer-icon" id="chat-microphone" title="Записать голос" aria-label="Записать голос" aria-pressed="false" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg>
+                  </button>
+                  <button type="submit" class="composer-send" title="Отправить" aria-label="Отправить">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+                  </button>
                 </div>
-                <div class="document-toolbar">
-                  <button type="button" class="button secondary" id="chat-document" hidden>Фото документа</button>
-                  <input type="file" id="chat-document-file" accept="image/jpeg,image/png,image/webp" hidden>
-                </div>
+                <input type="file" id="chat-document-file" accept="image/jpeg,image/png,image/webp" hidden>
                 <section id="document-review" class="document-review" aria-label="Распознанный документ" hidden>
                   <h2>Проверьте данные документа</h2>
                   <div class="document-fields">
@@ -409,8 +437,29 @@
                 <p id="chat-status" role="status"></p>
               </form>
             </div>
+            <aside class="workspace-context" aria-label="Контекст помощника">
+              <div class="context-heading">
+                <span>Текущий контекст</span>
+                <strong id="assistant-context-name">Деньги и события</strong>
+              </div>
+              <div class="context-prompts" id="context-prompts"></div>
+              <details class="demo-scenarios">
+                <summary>Демо-сценарии</summary>
+                <div class="quick-scenario-buttons">
+                  <button class="prompt quick-demo" type="button" data-demo="analytics-context">Аналитика + контекст</button>
+                  <button class="prompt quick-demo" type="button" data-demo="payment-shield">Повтор платежа + Щит</button>
+                  <button class="prompt quick-demo" type="button" data-demo="cashflow">Прогноз: Что если?</button>
+                  <button class="prompt quick-demo" type="button" data-demo="api-failure">Стресс-тест: API 500</button>
+                </div>
+              </details>
+              <details class="agent-trace-summary" open>
+                <summary>Как получен ответ</summary>
+                <p id="assistant-trace-status">Выберите запрос, чтобы увидеть проверенные шаги.</p>
+                <ol class="audit-list" id="audit-log" aria-live="polite"></ol>
+              </details>
+              <p id="audit-status" class="sr-only" role="status">Загружаем записи…</p>
+            </aside>
             <aside class="panel chat-side">
-              <h2>Примеры запросов</h2>
               <button class="prompt" type="button">Какой остаток на счёте?</button>
               <button class="prompt" type="button">Покажи все операции в выписке</button>
               <button class="prompt" type="button">Сколько ушло на доставку?</button>
@@ -432,18 +481,37 @@
                   <button class="prompt" type="button">Сколько сотрудников в зарплатном реестре?</button>
                 </div>
               </details>
-              <a class="text-link" href="#operations">Открыть выписку <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></a>
-              <section class="chat-audit" aria-labelledby="audit-title">
-                <h2 id="audit-title">Аудит-лог операций</h2>
-                <p id="audit-status" role="status">Загружаем записи…</p>
-                <ol class="audit-list" id="audit-log" aria-live="polite"></ol>
-              </section>
             </aside>
           </div>
         </section>
       </main>
     </div>
-    <a class="assistant-launcher" id="assistant-launcher" href="#assistant" aria-label="Открыть помощника"><svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg></a>
+    <aside class="copilot-panel" id="copilot-panel" aria-label="Контекстный ИИ-помощник" hidden>
+      <header class="copilot-header">
+        <div>
+          <span class="copilot-context" id="copilot-context">Деньги и события</span>
+          <strong>ИИ-помощник</strong>
+        </div>
+        <div class="copilot-actions">
+          <button type="button" class="copilot-icon-button" id="copilot-fullscreen" title="Открыть полноэкранный режим" aria-label="Открыть полноэкранный режим">
+            <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+          </button>
+          <button type="button" class="copilot-icon-button" id="copilot-close" title="Закрыть помощника" aria-label="Закрыть помощника">×</button>
+        </div>
+      </header>
+      <div class="copilot-prompts" id="copilot-prompts"></div>
+      <ol class="copilot-messages" id="copilot-messages" aria-live="polite"></ol>
+      <form class="copilot-composer" id="copilot-form">
+        <label class="sr-only" for="copilot-message">Сообщение ИИ-помощнику</label>
+        <textarea id="copilot-message" rows="2" maxlength="1000" placeholder="Задайте вопрос по этому разделу"></textarea>
+        <button type="submit" class="composer-send" title="Отправить" aria-label="Отправить">
+          <svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg>
+        </button>
+      </form>
+    </aside>
+    <button type="button" class="assistant-launcher" id="assistant-launcher" aria-label="Открыть помощника">
+      <svg class="icon" aria-hidden="true"><use href="#icon-spark"/></svg>
+    </button>
 
     <dialog id="currency-rates" aria-labelledby="rates-title">
       <h2 id="rates-title">Курсы валют</h2>

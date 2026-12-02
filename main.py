@@ -279,6 +279,61 @@ class ProductRequest(BaseModel):
     direction: Annotated[str, StringConstraints(max_length=12)] = ""
 
 
+class TransferRequest(BaseModel):
+    from_reference: Annotated[str, StringConstraints(min_length=1, max_length=32)]
+    to_reference: Annotated[str, StringConstraints(min_length=1, max_length=32)]
+    amount_minor: Annotated[int, Field(strict=True, gt=0, le=99999999999)]
+
+
+class EmployeeCreateRequest(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    position: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    department: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    hire_date: Annotated[str, StringConstraints(pattern=r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}$")]
+    payout_account: Annotated[str, StringConstraints(pattern=r"^DEMO-BYN-[0-9]{4,12}$")]
+    pay_type: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    base_minor: Annotated[int, Field(strict=True, ge=0, le=99999999999)]
+    bonus_minor: Annotated[int, Field(strict=True, ge=0, le=99999999999)]
+    deduction_minor: Annotated[int, Field(strict=True, ge=0, le=99999999999)]
+    note: Annotated[str, StringConstraints(max_length=140)] = ""
+    included: bool = True
+
+
+class EmployeePatchRequest(BaseModel):
+    base_minor: Annotated[int | None, Field(strict=True, ge=0, le=99999999999)] = None
+    bonus_minor: Annotated[int | None, Field(strict=True, ge=0, le=99999999999)] = None
+    deduction_minor: Annotated[int | None, Field(strict=True, ge=0, le=99999999999)] = None
+    pay_type: Annotated[str | None, StringConstraints(min_length=1, max_length=80)] = None
+    note: Annotated[str | None, StringConstraints(max_length=140)] = None
+    included: bool | None = None
+
+
+class CertificateRequest(BaseModel):
+    kind: Annotated[str, StringConstraints(pattern=r"^(?:tax|fund)$")]
+
+
+class CounterpartyCreateRequest(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    unp: Annotated[str, StringConstraints(pattern=r"^DEMO-UNP-[0-9]{3,9}$")]
+    reference: Annotated[str, StringConstraints(pattern=r"^DEMO-BYN-[0-9]{4,12}$")]
+    bic: Annotated[str, StringConstraints(pattern=r"^DEMO-[A-Z0-9]{3,12}$")]
+    category: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    contact: Annotated[str, StringConstraints(strip_whitespace=True, max_length=80)] = ""
+
+
+class CardLimitRequest(BaseModel):
+    limit_minor: Annotated[int, Field(strict=True, ge=0, le=99999999999)]
+
+
+class CreditPaymentRequest(BaseModel):
+    amount_minor: Annotated[int, Field(strict=True, gt=0, le=99999999999)]
+
+
+class DepositRequest(BaseModel):
+    offer_id: Annotated[str, StringConstraints(min_length=1, max_length=32)]
+    amount_minor: Annotated[int, Field(strict=True, gt=0, le=99999999999)]
+
+
 def payment_recipient(recipient: str | ManualRecipient) -> dict:
     if isinstance(recipient, ManualRecipient):
         return {**recipient.model_dump(), "category": "Другие списания"}
